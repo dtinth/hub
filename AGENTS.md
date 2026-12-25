@@ -1,0 +1,37 @@
+# Working on the hub
+
+The hub speaks in Thai's name on public issues. The worst mistakes are posting something twice, losing something he wrote, and telling him that an agent waits when it doesn't. The rules below make those hard to make.
+
+## Checks
+
+```sh
+pnpm check   # format, lint, types
+pnpm test    # unit tests, and random afternoons made up by fast-check
+pnpm build && pnpm e2e   # the built hub in real browsers
+```
+
+All of them run in CI, which also builds the image and starts it.
+
+## Where things go
+
+| Folder       | Holds                                   | May import   |
+| ------------ | --------------------------------------- | ------------ |
+| `src/shared` | Types and pure functions for both sides | Nothing else |
+| `src/server` | The hub                                 | `src/shared` |
+| `src/web`    | The page                                | `src/shared` |
+| `dev`        | Stand-ins for GitHub, claw and Sockudo  | Anything     |
+
+Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/states.md` draws the states.
+
+## Rules
+
+1. **A correction becomes a check.** When a review or a bug finds a mistake, add the lint rule, type, database constraint or test that would have caught it, in the same pull request. Give a lint rule a message that says what to do instead.
+2. **Every feature has a row in `docs/feature-map.md`,** with the tests that prove it. `test/featureMap.test.ts` fails when a named test doesn't exist, or when a browser test has no row.
+3. **Save first, then act.** The store writes a message and its turn in one transaction before anyone posts or answers.
+4. **Nothing is sent twice by itself.** A post without an answer is `unsure`. Only a person sends it again.
+5. **Outbox states change through `src/shared/outbox.ts`.** Add a step there first.
+6. **Secrets are `Secret`.** Pass it on. Lint says which files may open one, and the browser tests look for secrets in the logs and the database.
+7. **Migrations only grow.** Never change an entry in `src/server/db.ts` that has shipped.
+8. **Effects live in `src/web/hooks`.** Components derive what they show.
+9. **Comments say why, never what.** If one explains what the code does, change the code.
+10. **Pull requests carry evidence:** what was run, and pictures when the page changes. CI keeps the pictures of its last run on the `screenshots` branch.

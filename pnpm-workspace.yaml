@@ -1,0 +1,11 @@
+packages:
+  - .
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+peerDependencyRules:
+  allowAny:
+    - vite
+  allowedVersions:
+    vite: "*"
+# A package version has to be public for three days, so a hijacked release is likely to be gone by then.
+minimumReleaseAge: 4320
