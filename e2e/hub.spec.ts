@@ -281,7 +281,7 @@ test("a hostile comment can't run anything", async ({ page, world, sample }) => 
   ].join("\n\n");
   world.github.comment(sample.sidebar, "stranger", attack, { quiet: true });
   await addChannel(page, sample.sidebar, "claw sidebar");
-  await expect(page.getByText("still here")).toBeVisible();
+  await expect(page.getByText("still here", { exact: true })).toBeVisible();
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => (window as { hacked?: number }).hacked)).toBeUndefined();
   await expect(page.locator('a[href^="javascript"]')).toHaveCount(0);

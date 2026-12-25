@@ -340,8 +340,8 @@ describe("sending", () => {
   test("an earlier comment with the same words doesn't stand in for a lost one", async () => {
     await world.send(id, "ok");
     world.github.failNextComment = "no_answer";
-    await world.send(id, "ok");
-    expect((await world.channel(id)).outbox).toMatchObject([{ state: "unsure", body: "ok" }]);
+    const lost = await world.send(id, "ok");
+    expect((await world.channel(id)).outbox).toMatchObject([{ id: lost, state: "unsure" }]);
   });
 
   test("when an event is matched to the wrong one of two equal messages, the answer corrects it", async () => {
