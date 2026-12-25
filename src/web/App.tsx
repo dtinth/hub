@@ -23,13 +23,13 @@ export function App() {
     );
   }
   return (
-    <div className="shell" data-screen={route.screen}>
+    <main className="shell" data-screen={route.screen}>
       <Sidebar me={me} />
-      <main className="stage">
+      <div className="stage">
         {route.screen === "channel" && <ChannelPane key={route.id} id={route.id} />}
         {route.screen === "thread" && <NewChannel thread={route.ref} />}
         {(route.screen === "new" || route.screen === "list") && <NewChannel />}
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }

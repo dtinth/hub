@@ -237,9 +237,6 @@ textarea {
     display: inline-flex;
     align-items: center;
   }
-  .sidebar {
-    border-right: 0;
-  }
   /* A phone shows one thing at a time: the list, or what was opened from it. */
   .shell:not([data-screen="list"]) .sidebar {
     display: none;
@@ -255,7 +252,11 @@ textarea {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--line-weak);
+}
+@media (min-width: 761px) {
+  .sidebar {
+    border-right: 1px solid var(--line-weak);
+  }
 }
 .sidebar-top {
   display: flex;
@@ -409,7 +410,7 @@ section.group > h2,
   max-width: 440px;
   margin: 12vh auto 0;
 }
-.new-channel-pane h2 {
+.new-channel-pane h1 {
   font-size: 20px;
 }
 .new-channel-pane .button {
@@ -442,7 +443,7 @@ section.group > h2,
   flex: 1;
   min-width: 0;
 }
-.channel-title h2 {
+.channel-title h1 {
   overflow: hidden;
   font-size: 17px;
   text-overflow: ellipsis;
@@ -702,7 +703,7 @@ section.group > h2,
 .markdown ul,
 .markdown ol,
 .markdown pre,
-.markdown table,
+.markdown .wide,
 .markdown blockquote,
 .markdown details {
   margin: 0 0 12px;
@@ -766,9 +767,10 @@ section.group > h2,
   height: auto;
   border-radius: 6px;
 }
-.markdown table {
-  display: block;
+.markdown .wide {
   overflow-x: auto;
+}
+.markdown table {
   border-collapse: collapse;
   overflow-wrap: normal;
 }
@@ -786,8 +788,30 @@ section.group > h2,
 .markdown summary {
   cursor: pointer;
 }
+.markdown a {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 3px;
+}
+.markdown a:hover {
+  text-decoration-color: currentColor;
+}
 .markdown .mention {
   color: var(--sky);
+}
+.markdown .line {
+  display: block;
+  min-height: 1lh;
+}
+.markdown .hung {
+  display: flex;
+}
+.markdown .lead {
+  flex: none;
+  white-space: pre;
+}
+.markdown .lead + span {
+  min-width: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

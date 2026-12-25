@@ -70,6 +70,57 @@ function linkReferences(root: DocumentFragment, repo: string): void {
   }
 }
 
+/** Lets the keyboard reach what scrolls sideways. */
+function makeWideThingsScroll(root: DocumentFragment): void {
+  for (const block of root.querySelectorAll("pre")) block.tabIndex = 0;
+  for (const table of root.querySelectorAll("table")) {
+    const holder = document.createElement("div");
+    holder.className = "wide";
+    holder.tabIndex = 0;
+    table.replaceWith(holder);
+    holder.append(table);
+  }
+}
+
+/** An indent of full-width or no-break spaces, then a mark such as `■`, `→` or `①`. */
+const LEAD =
+  /^\n?((?:[\u3000\u00a0][\u3000\u00a0 ]*)?(?:[■□◆◇●○▲△▼▽▶▷★☆→⇒※✓✗•・\u2460-\u2473\u2776-\u277f][\u3000\u00a0 ]+)?)/;
+
+/** Makes a line that opens with an indent or a mark wrap under its text, not under its mark. */
+function hangLines(root: DocumentFragment): void {
+  for (const block of root.querySelectorAll("p, li, td")) {
+    if (block.querySelector("p, ul, ol, pre, blockquote, details, .wide")) continue;
+    const lines: Node[][] = [[]];
+    for (const node of block.childNodes) {
+      if (node instanceof HTMLBRElement) lines.push([]);
+      else lines.at(-1)?.push(node);
+    }
+    const hung = lines.map((nodes) => {
+      const line = document.createElement("span");
+      line.className = "line";
+      const rest = document.createElement("span");
+      rest.append(...nodes.map((node) => node.cloneNode(true)));
+      const first = document.createTreeWalker(rest, NodeFilter.SHOW_TEXT).nextNode();
+      const lead = LEAD.exec(first?.textContent ?? "")?.[1] ?? "";
+      if (!(first instanceof Text) || lead === "") {
+        line.append(...rest.childNodes);
+        return line;
+      }
+      first.data = first.data.replace(LEAD, "");
+      const mark = document.createElement("span");
+      mark.className = "lead";
+      // A mark written inside bold text stays bold.
+      const style = first.parentElement === rest ? mark : first.parentElement?.cloneNode(false);
+      if (style && style !== mark) mark.append(style);
+      (style ?? mark).textContent = lead;
+      line.classList.add("hung");
+      line.append(mark, rest);
+      return line;
+    });
+    if (hung.some((line) => line.classList.contains("hung"))) block.replaceChildren(...hung);
+  }
+}
+
 export function renderMarkdown(body: string, repo: string, author: AuthorKind): string {
   context = { repo, trusted: author !== "other" };
   const fragment = purify.sanitize(marked.parse(body, { async: false }), {
@@ -80,6 +131,8 @@ export function renderMarkdown(body: string, repo: string, author: AuthorKind): 
   });
   if (!fragment) return "";
   linkReferences(fragment, repo);
+  makeWideThingsScroll(fragment);
+  hangLines(fragment);
   const holder = document.createElement("div");
   holder.append(fragment);
   return holder.innerHTML;

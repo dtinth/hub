@@ -43,7 +43,7 @@ async function addChannel(page: Page, issue: FakeIssue, name = "") {
   await page.getByLabel("GitHub issue or pull request").fill(link(issue));
   if (name) await page.getByLabel("Name").fill(name);
   await page.getByRole("button", { name: "Create channel" }).click();
-  await expect(page.getByRole("heading", { name: name || issue.title, level: 2 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: name || issue.title, level: 1 })).toBeVisible();
 }
 /** On a phone, a channel covers the list. */
 async function backToList(page: Page) {
@@ -125,8 +125,48 @@ test("an answer shows up by itself, and other activity stays folded", async ({
   await snap("7-other-activity");
   await page.getByText("Update dependencies").click();
   await page.getByRole("button", { name: "Create channel" }).click();
-  await expect(page.getByText("Bumped 3 packages.")).toBeVisible();
+  await expect(page.locator(".message", { hasText: "Bumped 3 packages." })).toBeVisible();
   await expect(page.locator(".turn")).toHaveText("Agent's turn");
+});
+
+test("a long answer opens at its start, and its marked lines wrap under their text", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await page.goto(world.url);
+  await expect(page.getByRole("status")).toHaveText("Live");
+  const part = (mark: string) =>
+    [
+      `**■ Part ${mark}**`,
+      `\u3000◆ **What:** a line that is long enough to wrap on a phone, on a tablet and beside a list of channels on a desktop as well`,
+      `\u3000\u3000→ one step further in, and again long enough that it has to go on below its own first word somewhere`,
+      `\u3000\u3000※ short`,
+    ].join("\n");
+  const answer = ["@dtinth Here is the plan.", ...["①", "②", "③", "④", "⑤", "⑥"].map(part)].join(
+    "\n\n",
+  );
+  world.github.comment(sample.sidebar, BOT, answer);
+  await expect(list(page).getByLabel("1 unread")).toBeVisible({ timeout: 10_000 });
+  await list(page).getByText("claw sidebar").click();
+
+  await expect(page.locator(".divider")).toBeInViewport();
+  await expect(page.getByText("Here is the plan.").last()).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
+  const wrapped = page.locator(".message").last().locator(".hung", { hasText: "long enough" });
+  const [lead, text] = await Promise.all([
+    wrapped.first().locator(".lead").boundingBox(),
+    wrapped.first().locator(".lead + span").boundingBox(),
+  ]);
+  if (!lead || !text) throw new Error("the line isn't shown");
+  expect(text.x).toBeGreaterThanOrEqual(lead.x + lead.width - 1);
+  await snap("11-long-answer");
+  await page.getByRole("button", { name: "Latest" }).click();
+  await expect(page.getByRole("button", { name: "Latest" })).toBeHidden();
+  await expectNoSidewaysScroll(page);
 });
 
 test("a deploy of the hub loses nothing and doubles nothing", async ({
@@ -149,7 +189,8 @@ test("a deploy of the hub loses nothing and doubles nothing", async ({
   await world.startHub();
   await page.reload();
 
-  await expect(page.getByText("Written while the hub was away")).toBeVisible({ timeout: 15_000 });
+  const written = page.locator(".message", { hasText: "Written while the hub was away" });
+  await expect(written).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".pending")).toHaveCount(0, { timeout: 15_000 });
   await expect(page.locator(".message", { hasText: "Sent while the hub was away" })).toHaveCount(1);
   expect(myComments(sample.sidebar).filter((body) => body.startsWith("Sent while"))).toHaveLength(
@@ -169,7 +210,8 @@ test("the live line outlasts a deploy, and mends itself after a failed start", a
   await world.startHub();
   expect(world.sockudo.subscribers("private-hub")).toBe(1);
   world.github.comment(sample.sidebar, BOT, "After the deploy");
-  await expect(page.getByText("After the deploy")).toBeVisible({ timeout: 10_000 });
+  const answer = page.locator(".message", { hasText: "After the deploy" });
+  await expect(answer).toBeVisible({ timeout: 10_000 });
 
   // This time the page connects while nobody can sign its subscription.
   await page.route("**/api/sockudo/auth", (route) => route.abort());
@@ -192,6 +234,7 @@ test("a message that GitHub refuses stays, and can be sent again", async ({
   await box(page).fill("Please go on");
   await box(page).press("ControlOrMeta+Enter");
   await expect(page.getByRole("alert")).toContainText("GitHub refused it");
+  await expect(page.getByRole("button", { name: "Send again" })).toBeInViewport({ ratio: 1 });
   await snap("9-refused");
   await page.getByRole("button", { name: "Send again" }).click();
   await expect(page.locator(".pending")).toHaveCount(0);
@@ -215,7 +258,7 @@ test("an address copied from GitHub opens its channel, and settings work", async
   await page.getByLabel("Channel name").fill("sidebar");
   await snap("10-settings");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("heading", { name: "sidebar", level: 2 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "sidebar", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.locator(".turn")).toHaveText("Done");
   world.github.comment(sample.sidebar, BOT, "@dtinth one more thing");

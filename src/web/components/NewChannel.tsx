@@ -22,7 +22,7 @@ export function NewChannel({ thread }: { thread?: ThreadRef }) {
         <BackIcon /> Channels
       </PageLink>
       <form onSubmit={submit}>
-        <h2>{thread ? "Make this a channel?" : "New channel"}</h2>
+        <h1>{thread ? "Make this a channel?" : "New channel"}</h1>
         {thread ? (
           <p className="hint">
             {thread.repo}#{thread.number} doesn't have a channel yet.

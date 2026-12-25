@@ -132,7 +132,7 @@ function ChannelTop({ view }: { view: ChannelView }) {
         <span className="hidden">Channels</span>
       </PageLink>
       <div className="channel-title">
-        <h2>{channel.name}</h2>
+        <h1>{channel.name}</h1>
         <p>
           <span className="turn" data-turn={done ? "done" : channel.turn}>
             {turn}

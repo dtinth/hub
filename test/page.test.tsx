@@ -18,9 +18,35 @@ describe("comment text", () => {
     expect(html).toContain("<b>y</b>");
   });
 
-  test("line breaks, tables and full-width indents survive", () => {
-    expect(render("■ a\n\u3000→ b", "a/b", "me")).toMatch(/■ a<br>\n?\u3000→ b/);
+  test("line breaks and tables survive", () => {
+    expect(render("a\nb", "a/b", "me")).toMatch(/a<br>\n?b/);
     expect(render("| a |\n| - |\n| b |", "a/b", "me")).toContain("<table>");
+  });
+
+  test("a line with an indent or a mark keeps both apart from its text, so it can wrap", () => {
+    const leads = (body: string) => {
+      const holder = document.createElement("div");
+      holder.innerHTML = render(body, "a/b", "me");
+      return [...holder.querySelectorAll(".lead")].map((lead) => [
+        lead.textContent,
+        lead.nextElementSibling?.textContent,
+      ]);
+    };
+    expect(leads("■ **a**\n\u3000→ b #7\n\u3000\u3000※ c")).toEqual([
+      ["■ ", "a"],
+      ["\u3000→ ", "b #7"],
+      ["\u3000\u3000※ ", "c"],
+    ]);
+    expect(leads("**◆ a**\n&nbsp; &nbsp; ① b\nplain")).toEqual([
+      ["◆ ", "a"],
+      ["\u00a0 \u00a0 ① ", "b"],
+    ]);
+    expect(leads("\u3000no mark\n\n- ② in a list")).toEqual([
+      ["\u3000", "no mark"],
+      ["② ", "in a list"],
+    ]);
+    expect(render("**■ a**", "a/b", "me")).toContain("<strong>■ </strong>");
+    expect(leads("a → b\n→1")).toEqual([]);
   });
 
   test("names and numbers become links, but not in code", () => {
