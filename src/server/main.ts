@@ -1,0 +1,59 @@
+/** Starts the hub. */
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { serve } from "@hono/node-server";
+import { createApp } from "./app.ts";
+import { ConfigError, loadConfig } from "./config.ts";
+import { openDb } from "./db.ts";
+import { createGitHubApi } from "./github.ts";
+import { servePage } from "./page.ts";
+import { createSignal, noSignal } from "./sockudo.ts";
+import { Store } from "./store.ts";
+
+function start(): void {
+  const config = loadConfig(process.env);
+  mkdirSync(config.dataDir, { recursive: true });
+  const db = openDb(join(config.dataDir, "hub.db"));
+  const store = new Store(db, { me: config.allowedLogin });
+  store.recoverAfterRestart();
+  const app = createApp({
+    config,
+    store,
+    github: createGitHubApi(config),
+    signal: config.sockudo ? createSignal(config.sockudo) : noSignal,
+    // dist/server/main.mjs sits beside dist/web. When run from the source, that is the last build.
+    page: servePage(
+      process.env["WEB_DIR"] ??
+        fileURLToPath(
+          new URL(import.meta.url.endsWith(".ts") ? "../../dist/web" : "../web", import.meta.url),
+        ),
+      config,
+    ),
+  });
+  const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, () => {
+    console.log(
+      `The hub is at ${config.baseUrl} (port ${config.port}), for @${config.allowedLogin}. ` +
+        `Live signal: ${config.sockudo ? config.sockudo.url : "off, the page checks every minute"}.`,
+    );
+  });
+
+  // Finish what is under way, then close the file, so a deploy cuts nothing in half.
+  const stop = () => {
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 8000).unref();
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+}
+
+try {
+  start();
+} catch (error) {
+  if (!(error instanceof ConfigError)) throw error;
+  console.error(error.message);
+  process.exitCode = 1;
+}

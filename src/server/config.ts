@@ -1,0 +1,120 @@
+/** The settings, read from environment variables. Every problem is reported at once. */
+
+export interface Config {
+  /** Where the page is reached, without a trailing slash (`BASE_URL`). */
+  baseUrl: string;
+  port: number;
+  /** The folder that holds hub.db (`DATA_DIR`). Mount a volume here. */
+  dataDir: string;
+  /** Encrypts the sign-in cookie (`SESSION_SECRET`). Changing it signs everyone out. */
+  sessionSecret: string;
+  /** Signs the events that claw forwards (`EVENT_SECRET`). */
+  eventSecret: string;
+  /** The only GitHub account that may sign in (`ALLOWED_LOGIN`). */
+  allowedLogin: string;
+  /** Accounts whose comments count as an agent's (`AGENT_LOGINS`), in lower case. */
+  agentLogins: string[];
+  /**
+   * GitHub Apps through which this person comments by hand (`OWN_APPS`), by slug. A comment in
+   * their name through any other app counts as an agent's.
+   */
+  ownApps: string[];
+  github: {
+    clientId: string;
+    clientSecret: string;
+    scopes: string;
+    apiUrl: string;
+    webUrl: string;
+  };
+  sockudo: SockudoConfig | null;
+}
+
+export interface SockudoConfig {
+  appId: string;
+  key: string;
+  secret: string;
+  /** The address that browsers connect to (`SOCKUDO_URL`). */
+  url: string;
+  /** The address that this server posts to (`SOCKUDO_API_URL`), the same one unless set. */
+  apiUrl: string;
+}
+
+export class ConfigError extends Error {
+  override name = "ConfigError";
+}
+
+export function loadConfig(env: Record<string, string | undefined>): Config {
+  const problems: string[] = [];
+  const optional = (name: string, fallback: string) => env[name]?.trim() || fallback;
+  const required = (name: string) => {
+    const value = env[name]?.trim() ?? "";
+    if (value === "") problems.push(`${name} is required`);
+    return value;
+  };
+  const secret = (name: string) => {
+    const value = required(name);
+    if (value !== "" && value.length < 32) {
+      problems.push(`${name} needs at least 32 characters (try: openssl rand -hex 32)`);
+    }
+    return value;
+  };
+  const address = (name: string, value: string) => {
+    if (value === "") return "";
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:" || url.protocol === "http:") {
+        return url.toString().replace(/\/$/, "");
+      }
+    } catch {
+      // Reported below.
+    }
+    problems.push(`${name} must be an address that starts with https:// or http://`);
+    return "";
+  };
+  const list = (name: string, fallback: string) =>
+    optional(name, fallback)
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item !== "");
+
+  const port = Number(optional("PORT", "8787"));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    problems.push("PORT must be a number between 1 and 65535");
+  }
+
+  let sockudo: SockudoConfig | null = null;
+  const sockudoNames = ["SOCKUDO_URL", "SOCKUDO_APP_ID", "SOCKUDO_APP_KEY", "SOCKUDO_APP_SECRET"];
+  if (sockudoNames.some((name) => env[name]?.trim())) {
+    const url = address("SOCKUDO_URL", required("SOCKUDO_URL"));
+    sockudo = {
+      url,
+      apiUrl: address("SOCKUDO_API_URL", optional("SOCKUDO_API_URL", url)),
+      appId: required("SOCKUDO_APP_ID"),
+      key: required("SOCKUDO_APP_KEY"),
+      secret: required("SOCKUDO_APP_SECRET"),
+    };
+  }
+
+  const config: Config = {
+    baseUrl: address("BASE_URL", required("BASE_URL")),
+    port,
+    dataDir: optional("DATA_DIR", "./data"),
+    sessionSecret: secret("SESSION_SECRET"),
+    eventSecret: secret("EVENT_SECRET"),
+    allowedLogin: optional("ALLOWED_LOGIN", "dtinth"),
+    agentLogins: list("AGENT_LOGINS", "dtinth-claw[bot]"),
+    ownApps: list("OWN_APPS", "dtinth-claw"),
+    github: {
+      clientId: required("GITHUB_CLIENT_ID"),
+      clientSecret: required("GITHUB_CLIENT_SECRET"),
+      scopes: optional("GITHUB_SCOPES", "public_repo"),
+      apiUrl: address("GITHUB_API_URL", optional("GITHUB_API_URL", "https://api.github.com")),
+      webUrl: address("GITHUB_WEB_URL", optional("GITHUB_WEB_URL", "https://github.com")),
+    },
+    sockudo,
+  };
+  if (problems.length > 0) {
+    throw new ConfigError(`The hub can't start:\n- ${problems.join("\n- ")}`);
+  }
+  return config;
+}

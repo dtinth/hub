@@ -1,0 +1,84 @@
+/** Turns a GitHub comment into safe HTML. */
+import DOMPurify from "dompurify";
+import { Marked } from "marked";
+import type { AuthorKind } from "../shared/types.ts";
+
+// GitHub keeps every line break in a comment, which plain Markdown doesn't.
+const marked = new Marked({ gfm: true, breaks: true });
+
+/** Hosts that GitHub serves pictures from, so loading one tells nobody else about it. */
+const GITHUB_PICTURES = /^https:\/\/([\w-]+\.)*(githubusercontent\.com|github\.com)\//i;
+
+const purify = DOMPurify(window);
+let context: { repo: string; trusted: boolean } = { repo: "", trusted: false };
+
+purify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.tagName === "A" && node.hasAttribute("href")) {
+    node.setAttribute("target", "_blank");
+    node.setAttribute("rel", "noopener noreferrer");
+  }
+  if (node.tagName === "IMG") {
+    node.setAttribute("loading", "lazy");
+    const source = node.getAttribute("src") ?? "";
+    // GitHub fetches strangers' pictures through its own servers. Here they would load straight
+    // from the stranger, who could then see when this page is open. So they become links.
+    if (!context.trusted && !GITHUB_PICTURES.test(source)) {
+      const link = document.createElement("a");
+      if (/^https:\/\//i.test(source)) link.href = source;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = `Picture: ${node.getAttribute("alt") || source}`;
+      node.replaceWith(link);
+    }
+  }
+  if (node.tagName === "INPUT") {
+    if (node.getAttribute("type") === "checkbox") node.setAttribute("disabled", "");
+    else node.remove();
+  }
+});
+
+/** Makes `@name` and `#12` into links, outside of code and existing links. */
+function linkReferences(root: DocumentFragment, repo: string): void {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, (node) =>
+    node.parentElement?.closest("a, code, pre")
+      ? NodeFilter.FILTER_REJECT
+      : NodeFilter.FILTER_ACCEPT,
+  );
+  const texts: Text[] = [];
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  const pattern =
+    /(?<![\w@/.-])@([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?)(?![\w/-])|(?<![\w/&#])([\w.-]+\/[\w.-]+)?#(\d+)\b/gi;
+  for (const text of texts) {
+    const parts: (string | Node)[] = [];
+    let end = 0;
+    for (const match of text.data.matchAll(pattern)) {
+      const link = document.createElement("a");
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = match[0];
+      link.className = match[1] ? "mention" : "reference";
+      // GitHub sends /issues/12 on to the pull request when that is what 12 is.
+      link.href = match[1]
+        ? `https://github.com/${match[1]}`
+        : `https://github.com/${match[2] ?? repo}/issues/${match[3]}`;
+      parts.push(text.data.slice(end, match.index), link);
+      end = match.index + match[0].length;
+    }
+    if (end > 0) text.replaceWith(...parts, text.data.slice(end));
+  }
+}
+
+export function renderMarkdown(body: string, repo: string, author: AuthorKind): string {
+  context = { repo, trusted: author !== "other" };
+  const fragment = purify.sanitize(marked.parse(body, { async: false }), {
+    RETURN_DOM_FRAGMENT: true,
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["style", "form", "button", "select", "textarea", "audio", "dialog"],
+    FORBID_ATTR: ["style", "class", "id", "name"],
+  });
+  if (!fragment) return "";
+  linkReferences(fragment, repo);
+  const holder = document.createElement("div");
+  holder.append(fragment);
+  return holder.innerHTML;
+}

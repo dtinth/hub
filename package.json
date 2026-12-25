@@ -1,0 +1,52 @@
+{
+  "name": "hub",
+  "version": "0.0.0",
+  "private": true,
+  "description": "One calm place to talk with your agents, with a channel for each GitHub issue you pick.",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/server/main.ts",
+    "dev:web": "vp dev",
+    "dev:fake": "node dev/fake.ts",
+    "build": "vp build && vp pack",
+    "start": "node dist/server/main.mjs",
+    "test": "vp test",
+    "check": "vp check",
+    "e2e": "playwright test",
+    "ready": "vp check --fix && vp test && pnpm run build"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.2.0",
+    "hono": "^5.0.5",
+    "jose": "^6.3.1"
+  },
+  "devDependencies": {
+    "@fontsource-variable/arimo": "^5.3.1",
+    "@fontsource/noto-sans-thai-looped": "^5.3.1",
+    "@nanostores/react": "^2.0.1",
+    "@playwright/test": "^1.66.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "comic-mono": "^0.0.1",
+    "dompurify": "^3.5.2",
+    "jsdom": "^31.3.0",
+    "marked": "^18.4.4",
+    "nanostores": "^1.5.5",
+    "pusher-js": "^8.6.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0",
+    "ws": "^8.23.4"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "pnpm@10.32.1"
+}

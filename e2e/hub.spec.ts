@@ -1,0 +1,240 @@
+import { expect, type Page, test as base } from "@playwright/test";
+import type { FakeIssue } from "../dev/fakeGitHub.ts";
+import { FakeWorld } from "../dev/fakeWorld.ts";
+
+const BOT = "dtinth-claw[bot]";
+type Sample = ReturnType<FakeWorld["sample"]>;
+
+const test = base.extend<{
+  world: FakeWorld;
+  sample: Sample;
+  snap: (name: string) => Promise<void>;
+}>({
+  // Playwright reads the names in the first argument, so it has to be a pattern.
+  // oxlint-disable-next-line no-empty-pattern
+  world: async ({}, use) => {
+    const world = await new FakeWorld().start();
+    await use(world);
+    await world.stop();
+  },
+  sample: async ({ world }, use) => use(world.sample()),
+  snap: async ({ page }, use, info) => {
+    await use(async (name) => {
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: `screenshots/${info.project.name}-${name}.png` });
+    });
+  },
+});
+
+const signIn = async (page: Page, world: FakeWorld, path = "/") => {
+  await page.goto(world.url + path);
+  await page.getByRole("link", { name: "Sign in with GitHub" }).click();
+};
+const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) <= 760;
+const link = (issue: FakeIssue) =>
+  `https://github.com/${issue.repo}/${issue.pull ? "pull" : "issues"}/${issue.number}`;
+
+async function addChannel(page: Page, issue: FakeIssue, name = "") {
+  await page.getByRole("link", { name: "New", exact: true }).click();
+  await page.getByLabel("GitHub issue or pull request").fill(link(issue));
+  if (name) await page.getByLabel("Name").fill(name);
+  await page.getByRole("button", { name: "Create channel" }).click();
+  await expect(page.getByRole("heading", { name: name || issue.title, level: 2 })).toBeVisible();
+}
+/** On a phone, a channel covers the list. */
+async function backToList(page: Page) {
+  if (isPhone(page)) await page.getByRole("link", { name: "Channels" }).click();
+}
+const list = (page: Page) => page.getByRole("navigation", { name: "Channels" });
+const box = (page: Page) => page.getByRole("textbox", { name: "Message" });
+const myComments = (issue: FakeIssue) =>
+  issue.comments.filter((comment) => comment.login === "dtinth").map((comment) => comment.body);
+
+async function expectNoSidewaysScroll(page: Page) {
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(wide).toBeLessThanOrEqual(0);
+}
+
+test("sign in, make channels, answer an agent", async ({ page, world, sample, snap }) => {
+  await page.goto(world.url);
+  await expect(page.getByRole("link", { name: "Sign in with GitHub" })).toBeVisible();
+  await snap("1-sign-in");
+  await signIn(page, world);
+  await expect(page.getByText("No channels yet.")).toBeVisible();
+  await snap("2-empty");
+
+  await addChannel(page, sample.looped, "ชื่อสายเต็ม");
+  await expect(page.getByText("รับทราบ กำลังเริ่มจากรายชื่อสายทั้งหมดก่อน")).toBeVisible();
+  await snap("3-thai");
+  expect(await page.evaluate(() => document.fonts.check('16px "Thai Looped"', "ก"))).toBe(true);
+  await backToList(page);
+  await addChannel(page, sample.stream, "recorder package");
+  await expect(page.getByText(/Posts to the private dtinth\/vxbeamer#152/)).toBeVisible();
+  await backToList(page);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await expect(page.locator(".turn")).toHaveText("Your turn");
+  await expect(page.getByRole("table")).toBeInViewport();
+  await expectNoSidewaysScroll(page);
+  await snap("4-your-turn");
+
+  await page.getByRole("button", { name: "As you recommend" }).click();
+  await expect(box(page)).toHaveValue("As you recommend ");
+  await box(page).pressSequentially("please.");
+  await snap("5-writing");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.locator(".turn")).toHaveText("Agent's turn");
+  await expect(page.locator(".pending")).toHaveCount(0);
+  await expect(page.locator(".message").last()).toContainText("As you recommend please.");
+  await expect(page.locator(".message").last()).toBeInViewport();
+  expect(myComments(sample.sidebar)).toContain("As you recommend please.");
+  await expect(page.getByRole("button", { name: "As you recommend" })).toHaveCount(0);
+
+  await backToList(page);
+  await expect(list(page).getByText("Silent for 9 hours")).toBeVisible();
+  await snap("6-list");
+  await expectNoSidewaysScroll(page);
+});
+
+test("an answer shows up by itself, and other activity stays folded", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await backToList(page);
+  await expect(page.getByRole("status")).toHaveText("Live");
+
+  // The page's own check runs once a minute, so only the signal can bring these in time.
+  world.github.comment(sample.sidebar, BOT, "@dtinth It's live. Can you look?");
+  world.github.comment(sample.noise, BOT, "Bumped 3 packages.");
+  await expect(list(page).getByLabel("1 unread")).toBeVisible({ timeout: 10_000 });
+  await expect(list(page).getByText("It's live. Can you look?")).toBeVisible();
+  await expect(page.getByText("Update dependencies")).toBeHidden();
+  await expect(page).toHaveTitle("(1) hub");
+
+  await page.getByText("Other activity").click();
+  await snap("7-other-activity");
+  await page.getByText("Update dependencies").click();
+  await page.getByRole("button", { name: "Create channel" }).click();
+  await expect(page.getByText("Bumped 3 packages.")).toBeVisible();
+  await expect(page.locator(".turn")).toHaveText("Agent's turn");
+});
+
+test("a deploy of the hub loses nothing and doubles nothing", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await expect.poll(() => world.sockudo.subscribers("private-hub")).toBe(1);
+
+  await world.stopHub();
+  await box(page).fill("Sent while the hub was away");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Waiting for the hub")).toBeVisible();
+  world.github.comment(sample.sidebar, BOT, "Written while the hub was away");
+  await snap("8-hub-away");
+  // Even a page that is opened again keeps the message.
+  await world.startHub();
+  await page.reload();
+
+  await expect(page.getByText("Written while the hub was away")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".pending")).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator(".message", { hasText: "Sent while the hub was away" })).toHaveCount(1);
+  expect(myComments(sample.sidebar).filter((body) => body.startsWith("Sent while"))).toHaveLength(
+    1,
+  );
+});
+
+test("the live line outlasts a deploy, and mends itself after a failed start", async ({
+  page,
+  world,
+  sample,
+}) => {
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await expect.poll(() => world.sockudo.subscribers("private-hub")).toBe(1);
+  await world.stopHub();
+  await world.startHub();
+  expect(world.sockudo.subscribers("private-hub")).toBe(1);
+  world.github.comment(sample.sidebar, BOT, "After the deploy");
+  await expect(page.getByText("After the deploy")).toBeVisible({ timeout: 10_000 });
+
+  // This time the page connects while nobody can sign its subscription.
+  await page.route("**/api/sockudo/auth", (route) => route.abort());
+  await page.reload();
+  await page.unroute("**/api/sockudo/auth", undefined);
+  await box(page).fill("wake up");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => world.sockudo.subscribers("private-hub")).toBe(1);
+});
+
+test("a message that GitHub refuses stays, and can be sent again", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  world.github.failNextComment = 403;
+  await box(page).fill("Please go on");
+  await box(page).press("ControlOrMeta+Enter");
+  await expect(page.getByRole("alert")).toContainText("GitHub refused it");
+  await snap("9-refused");
+  await page.getByRole("button", { name: "Send again" }).click();
+  await expect(page.locator(".pending")).toHaveCount(0);
+  expect(myComments(sample.sidebar)).toContain("Please go on");
+});
+
+test("an address copied from GitHub opens its channel, and settings work", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  await signIn(page, world, "/dtinth/claw/issues/12");
+  await expect(page.getByText("Make this a channel?")).toBeVisible();
+  await page.getByRole("button", { name: "Create channel" }).click();
+  await expect(page).toHaveURL(/\/c\//);
+  await page.goto(`${world.url}/dtinth/claw/issues/12`);
+  await expect(page).toHaveURL(/\/c\//);
+
+  await page.getByRole("button", { name: "Channel settings" }).click();
+  await page.getByLabel("Channel name").fill("sidebar");
+  await snap("10-settings");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("heading", { name: "sidebar", level: 2 })).toBeVisible();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.locator(".turn")).toHaveText("Done");
+  world.github.comment(sample.sidebar, BOT, "@dtinth one more thing");
+  await expect(page.locator(".turn")).toHaveText("Your turn", { timeout: 10_000 });
+
+  await page.getByRole("button", { name: "Channel settings" }).click();
+  await page.getByRole("button", { name: "Remove channel" }).click();
+  await page.getByRole("button", { name: "Yes, remove it" }).click();
+  await expect(page).toHaveURL(`${world.url}/`);
+});
+
+test("a hostile comment can't run anything", async ({ page, world, sample }) => {
+  await signIn(page, world);
+  const attack = [
+    '<img src="x" onerror="window.hacked = 1">',
+    "<script>window.hacked = 2</script>",
+    "<svg><animate onbegin=window.hacked=3 attributeName=x dur=1s>",
+    "[link](javascript:window.hacked=4)",
+    "<b>still here</b>",
+  ].join("\n\n");
+  world.github.comment(sample.sidebar, "stranger", attack, { quiet: true });
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await expect(page.getByText("still here")).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as { hacked?: number }).hacked)).toBeUndefined();
+  await expect(page.locator('a[href^="javascript"]')).toHaveCount(0);
+});
