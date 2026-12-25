@@ -1,33 +1,14 @@
-import { memo, useMemo, useState } from "react";
 import type { MessageView, OutboxView } from "../../shared/types.ts";
+import { useAction } from "../hooks/useAction.ts";
+import { useCopy } from "../hooks/useCopy.ts";
+import { useNow } from "../hooks/useNow.ts";
 import { discardOutbox, dropUnsaved, retryOutbox, retryUnsaved, type Unsaved } from "../hub.ts";
-import { renderMarkdown } from "../markdown.ts";
 import { clock, fullTime } from "../time.ts";
-import { useAction } from "./useAction.ts";
-import { useNow } from "./useNow.ts";
-
-/** Comment text. `memo` keeps pictures and selections in place while the page checks for news. */
-const Body = memo(function Body(props: {
-  text: string;
-  repo: string;
-  author: MessageView["authorKind"];
-}) {
-  const html = useMemo(
-    () => renderMarkdown(props.text, props.repo, props.author),
-    [props.text, props.repo, props.author],
-  );
-  return <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />;
-});
+import { Markdown } from "./Markdown.tsx";
 
 export function Message({ message, repo }: { message: MessageView; repo: string }) {
   const now = useNow();
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard.writeText(message.body).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const { copied, copy } = useCopy();
   return (
     <article className="message" data-from={message.authorKind}>
       <header>
@@ -46,7 +27,7 @@ export function Message({ message, repo }: { message: MessageView; repo: string 
           message.edited && <span className="edited">edited</span>
         )}
         {!message.deleted && message.body !== "" && (
-          <button type="button" className="plain copy" onClick={copy}>
+          <button type="button" className="plain copy" onClick={() => copy(message.body)}>
             {copied ? "Copied" : "Copy"}
           </button>
         )}
@@ -56,7 +37,7 @@ export function Message({ message, repo }: { message: MessageView; repo: string 
       ) : message.body.trim() === "" ? (
         <p className="gone">No text</p>
       ) : (
-        <Body text={message.body} repo={repo} author={message.authorKind} />
+        <Markdown text={message.body} repo={repo} author={message.authorKind} />
       )}
     </article>
   );
@@ -87,7 +68,7 @@ export function Pending(props: { message: OutboxView | Unsaved; repo: string }) 
         <strong>{inHub ? message.sender : "You"}</strong>
         <span className="status">{status}</span>
       </header>
-      <Body text={message.body} repo={repo} author="me" />
+      <Markdown text={message.body} repo={repo} author="me" />
       {stuck && (
         <footer>
           <p role="alert">{problem ?? message.error}</p>

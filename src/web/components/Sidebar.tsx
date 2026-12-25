@@ -5,7 +5,7 @@ import { $live, $reachable, $state, $unsaved, signOut } from "../hub.ts";
 import { $route, openPath } from "../route.ts";
 import { ago, silence } from "../time.ts";
 import { LockIcon, PlusIcon } from "./icons.tsx";
-import { useNow } from "./useNow.ts";
+import { useNow } from "../hooks/useNow.ts";
 
 /** A link that changes the screen without loading the page again. */
 export function PageLink(props: { to: string; className?: string; children: ReactNode }) {

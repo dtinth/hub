@@ -237,6 +237,9 @@ textarea {
     display: inline-flex;
     align-items: center;
   }
+  .sidebar {
+    border-right: 0;
+  }
   /* A phone shows one thing at a time: the list, or what was opened from it. */
   .shell:not([data-screen="list"]) .sidebar {
     display: none;
@@ -491,7 +494,7 @@ section.group > h2,
 .message {
   padding: 14px 0;
 }
-.message + .message {
+.message:not([data-from="me"]) + .message:not([data-from="me"]) {
   border-top: 1px solid var(--line-weak);
 }
 .message header {

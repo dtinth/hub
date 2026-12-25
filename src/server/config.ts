@@ -1,4 +1,5 @@
 /** The settings, read from environment variables. Every problem is reported at once. */
+import { Secret } from "./secret.ts";
 
 export interface Config {
   /** Where the page is reached, without a trailing slash (`BASE_URL`). */
@@ -7,9 +8,9 @@ export interface Config {
   /** The folder that holds hub.db (`DATA_DIR`). Mount a volume here. */
   dataDir: string;
   /** Encrypts the sign-in cookie (`SESSION_SECRET`). Changing it signs everyone out. */
-  sessionSecret: string;
+  sessionSecret: Secret;
   /** Signs the events that claw forwards (`EVENT_SECRET`). */
-  eventSecret: string;
+  eventSecret: Secret;
   /** The only GitHub account that may sign in (`ALLOWED_LOGIN`). */
   allowedLogin: string;
   /** Accounts whose comments count as an agent's (`AGENT_LOGINS`), in lower case. */
@@ -21,7 +22,7 @@ export interface Config {
   ownApps: string[];
   github: {
     clientId: string;
-    clientSecret: string;
+    clientSecret: Secret;
     scopes: string;
     apiUrl: string;
     webUrl: string;
@@ -32,7 +33,7 @@ export interface Config {
 export interface SockudoConfig {
   appId: string;
   key: string;
-  secret: string;
+  secret: Secret;
   /** The address that browsers connect to (`SOCKUDO_URL`). */
   url: string;
   /** The address that this server posts to (`SOCKUDO_API_URL`), the same one unless set. */
@@ -56,7 +57,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     if (value !== "" && value.length < 32) {
       problems.push(`${name} needs at least 32 characters (try: openssl rand -hex 32)`);
     }
-    return value;
+    return new Secret(value);
   };
   const address = (name: string, value: string) => {
     if (value === "") return "";
@@ -91,7 +92,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       apiUrl: address("SOCKUDO_API_URL", optional("SOCKUDO_API_URL", url)),
       appId: required("SOCKUDO_APP_ID"),
       key: required("SOCKUDO_APP_KEY"),
-      secret: required("SOCKUDO_APP_SECRET"),
+      secret: new Secret(required("SOCKUDO_APP_SECRET")),
     };
   }
 
@@ -106,7 +107,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     ownApps: list("OWN_APPS", "dtinth-claw"),
     github: {
       clientId: required("GITHUB_CLIENT_ID"),
-      clientSecret: required("GITHUB_CLIENT_SECRET"),
+      clientSecret: new Secret(required("GITHUB_CLIENT_SECRET")),
       scopes: optional("GITHUB_SCOPES", "public_repo"),
       apiUrl: address("GITHUB_API_URL", optional("GITHUB_API_URL", "https://api.github.com")),
       webUrl: address("GITHUB_WEB_URL", optional("GITHUB_WEB_URL", "https://github.com")),

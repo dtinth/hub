@@ -20,15 +20,15 @@ const MIGRATIONS = [
   `
   CREATE TABLE threads (
     id INTEGER PRIMARY KEY,
-    source TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('github')),
     key TEXT NOT NULL,
     repo TEXT NOT NULL,
     number INTEGER NOT NULL,
-    kind TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('issue', 'pull')),
     title TEXT NOT NULL,
     url TEXT NOT NULL,
-    state TEXT NOT NULL,
-    private INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
+    private INTEGER NOT NULL CHECK (private IN (0, 1)),
     updated_at INTEGER NOT NULL,
     last_activity_at INTEGER,
     last_author TEXT,
@@ -42,11 +42,12 @@ const MIGRATIONS = [
     id TEXT PRIMARY KEY,
     thread_id INTEGER NOT NULL UNIQUE REFERENCES threads (id),
     name TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open',
-    turn TEXT,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
+    turn TEXT CHECK (turn IN ('agent', 'me')),
     turn_at INTEGER,
     read_upto INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    CHECK (status = 'open' OR turn IS NULL)
   ) STRICT;
 
   CREATE TABLE messages (
@@ -54,7 +55,7 @@ const MIGRATIONS = [
     thread_id INTEGER NOT NULL REFERENCES threads (id),
     external_id TEXT NOT NULL,
     author TEXT NOT NULL,
-    author_kind TEXT NOT NULL,
+    author_kind TEXT NOT NULL CHECK (author_kind IN ('me', 'agent', 'other')),
     body TEXT NOT NULL,
     url TEXT NOT NULL,
     created_at INTEGER NOT NULL,
@@ -62,21 +63,25 @@ const MIGRATIONS = [
     edited INTEGER NOT NULL DEFAULT 0,
     edited_by TEXT,
     deleted INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (thread_id, external_id)
+    UNIQUE (thread_id, external_id),
+    CHECK (deleted = 0 OR body = '')
   ) STRICT;
   CREATE INDEX messages_time ON messages (thread_id, created_at);
 
   CREATE TABLE outbox (
     id TEXT PRIMARY KEY,
     channel_id TEXT NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
-    sender_kind TEXT NOT NULL,
+    sender_kind TEXT NOT NULL CHECK (sender_kind IN ('me', 'agent')),
     sender TEXT NOT NULL,
     body TEXT NOT NULL,
-    state TEXT NOT NULL,
+    state TEXT NOT NULL
+      CHECK (state IN ('queued', 'sending', 'unsure', 'failed', 'sent')),
     error TEXT,
     external_id TEXT,
     created_at INTEGER NOT NULL,
-    attempted_at INTEGER
+    attempted_at INTEGER,
+    CHECK ((state = 'sent') = (external_id IS NOT NULL)),
+    UNIQUE (channel_id, external_id)
   ) STRICT;
   CREATE INDEX outbox_channel ON outbox (channel_id, state);
   `,

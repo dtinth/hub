@@ -4,6 +4,7 @@
  */
 import { sameText } from "../shared/text.ts";
 import { type GitHubApi, GitHubError, MAX_COMMENTS } from "./github.ts";
+import type { Secret } from "./secret.ts";
 import type { Signal } from "./sockudo.ts";
 import type { Store } from "./store.ts";
 
@@ -41,14 +42,14 @@ export class Courier {
    * Posts a saved message as soon as the ones before it are through. `token` decides whose name it
    * goes out in, so it has to belong to the message's sender.
    */
-  post(id: string, token: string): Promise<void> {
+  post(id: string, token: Secret): Promise<void> {
     const row = this.#options.store.outboxRow(id);
     if (!row) return Promise.resolve();
     return this.#inLine(row.channelId, () => this.#deliver(id, token));
   }
 
   /** Posts whatever this person saved that was never tried, as after a restart. */
-  postWaiting(token: string): void {
+  postWaiting(token: Secret): void {
     for (const row of this.#options.store.queued("me")) void this.post(row.id, token);
   }
 
@@ -56,10 +57,10 @@ export class Courier {
    * Sends a message again after this person asked for it. If the first attempt left things unclear,
    * the hub looks at the issue first, so the comment isn't posted twice.
    */
-  async retry(id: string, token: string): Promise<void> {
+  async retry(id: string, token: Secret): Promise<void> {
     const { store, signal } = this.#options;
     const row = store.outboxRow(id);
-    if (!row || row.sent) return;
+    if (!row || row.state === "sent") return;
     await this.#inLine(row.channelId, async () => {
       if (store.outboxRow(id)?.state === "unsure" && (await this.#findOnGitHub(id, token))) return;
       if (store.requeue(id)) signal.changed();
@@ -67,19 +68,24 @@ export class Courier {
     });
   }
 
+  /** Resolves when no message is on its way to GitHub, so a deploy can wait for that. */
+  async idle(): Promise<void> {
+    while (this.#lines.size > 0) await Promise.all(this.#lines.values());
+  }
+
   #inLine(channelId: string, job: () => Promise<void>): Promise<void> {
     const before = this.#lines.get(channelId) ?? Promise.resolve();
     const run = before.then(job).catch((error: unknown) => {
       this.#options.log(`Posting failed: ${describe(error)}`);
     });
-    this.#lines.set(channelId, run);
-    void run.then(() => {
-      if (this.#lines.get(channelId) === run) this.#lines.delete(channelId);
+    const settled = run.then(() => {
+      if (this.#lines.get(channelId) === settled) this.#lines.delete(channelId);
     });
-    return run;
+    this.#lines.set(channelId, settled);
+    return settled;
   }
 
-  async #deliver(id: string, token: string): Promise<void> {
+  async #deliver(id: string, token: Secret): Promise<void> {
     const { store, github, signal, wait } = this.#options;
     const row = store.outboxRow(id);
     const target = row && store.target(row.channelId);
@@ -106,10 +112,10 @@ export class Courier {
   }
 
   /** Looks for an unconfirmed message on the issue. True when it no longer needs sending. */
-  async #findOnGitHub(id: string, token: string): Promise<boolean> {
+  async #findOnGitHub(id: string, token: Secret): Promise<boolean> {
     const { store, github, signal } = this.#options;
     const row = store.outboxRow(id);
-    if (!row || row.sent) return true;
+    if (!row || row.state === "sent") return true;
     const target = store.target(row.channelId);
     if (!target) return true;
     const since = (row.attemptedAt ?? row.createdAt) - OVERLAP_MS;
@@ -133,7 +139,7 @@ export class Courier {
   // ── Fetching ────────────────────────────────────────────────────────────────────────────────
 
   /** Catches up on one channel. `whole` reads all of it, which also notices deleted comments. */
-  sync(channelId: string, token: string, whole = false): Promise<void> {
+  sync(channelId: string, token: Secret, whole = false): Promise<void> {
     const key = `${channelId}:${whole ? "whole" : "new"}`;
     const running = this.#syncs.get(key);
     if (running) return running;
@@ -142,7 +148,7 @@ export class Courier {
     return run;
   }
 
-  async #sync(channelId: string, token: string, whole: boolean): Promise<void> {
+  async #sync(channelId: string, token: Secret, whole: boolean): Promise<void> {
     const { store, github, signal, now } = this.#options;
     const target = store.target(channelId);
     if (!target) return;
@@ -168,7 +174,7 @@ export class Courier {
   }
 
   /** Catches up on every open channel that hasn't been looked at for `maxAgeMs`. */
-  async catchUp(token: string, maxAgeMs: number): Promise<void> {
+  async catchUp(token: Secret, maxAgeMs: number): Promise<void> {
     const { store, now, log } = this.#options;
     const due = store
       .openTargets()

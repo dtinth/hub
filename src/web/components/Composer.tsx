@@ -1,26 +1,8 @@
-import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import type { ThreadView } from "../../shared/types.ts";
+import { useAutoGrow, useDraft } from "../hooks/useDraft.ts";
 import { send } from "../hub.ts";
 import { LockIcon } from "./icons.tsx";
-
-const draftKey = (channelId: string) => `hub-draft:${channelId}`;
-
-function loadDraft(channelId: string): string {
-  try {
-    return localStorage.getItem(draftKey(channelId)) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function saveDraft(channelId: string, text: string): void {
-  try {
-    if (text === "") localStorage.removeItem(draftKey(channelId));
-    else localStorage.setItem(draftKey(channelId), text);
-  } catch {
-    // Private windows can refuse to store. The text is still in the box.
-  }
-}
 
 export function Composer(props: {
   channelId: string;
@@ -29,18 +11,8 @@ export function Composer(props: {
   onSent: () => void;
 }) {
   const { channelId, thread, quickReplies, onSent } = props;
-  const [text, setText] = useState(() => loadDraft(channelId));
-  const box = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => saveDraft(channelId, text), [channelId, text]);
-
-  // The box grows with its text, up to the limit in the style sheet.
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    element.style.height = "auto";
-    element.style.height = `${element.scrollHeight + 2}px`;
-  }, [text]);
+  const [text, setText] = useDraft(channelId);
+  const box = useAutoGrow(text);
 
   const submit = () => {
     const body = text.trim();

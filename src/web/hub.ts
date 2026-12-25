@@ -9,6 +9,7 @@ import type { ChannelView, MeView, StateView } from "../shared/types.ts";
 import { ApiError, call, UnreachableError } from "./api.ts";
 import { type Live, startLive } from "./live.ts";
 import { $route, openPath } from "./route.ts";
+import { load, save } from "./storage.ts";
 
 export const CHECK_MS = 60_000;
 /** While a message is on its way to GitHub, its state is worth asking for more often. */
@@ -40,24 +41,8 @@ export interface Unsaved {
 
 const UNSAVED_KEY = "hub-unsaved";
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    return (JSON.parse(localStorage.getItem(key) ?? "null") as T | null) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Private windows can refuse to store. The message is still in memory.
-  }
-}
-
-export const $unsaved = atom<Unsaved[]>(readJson<Unsaved[]>(UNSAVED_KEY, []));
-$unsaved.listen((list) => writeJson(UNSAVED_KEY, list));
+export const $unsaved = atom<Unsaved[]>(load<Unsaved[]>(UNSAVED_KEY, []));
+$unsaved.listen((list) => save(UNSAVED_KEY, list));
 
 let flushing: Promise<void> | null = null;
 

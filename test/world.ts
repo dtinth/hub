@@ -5,6 +5,7 @@ import { type Config, loadConfig } from "../src/server/config.ts";
 import { Courier } from "../src/server/courier.ts";
 import { type Db, openDb } from "../src/server/db.ts";
 import { createGitHubApi } from "../src/server/github.ts";
+import { Secret } from "../src/server/secret.ts";
 import { sealSession } from "../src/server/session.ts";
 import { Store } from "../src/server/store.ts";
 import type { ChannelView, StateView } from "../src/shared/types.ts";
@@ -94,7 +95,10 @@ export class World {
   }
 
   async cookie(login = "dtinth"): Promise<string> {
-    const value = await sealSession({ login, token: "gho_fake" }, testConfig.sessionSecret);
+    const value = await sealSession(
+      { login, token: new Secret("gho_fake") },
+      testConfig.sessionSecret,
+    );
     return `__Host-hub_session=${value}`;
   }
 

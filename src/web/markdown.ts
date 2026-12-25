@@ -45,7 +45,9 @@ function linkReferences(root: DocumentFragment, repo: string): void {
       : NodeFilter.FILTER_ACCEPT,
   );
   const texts: Text[] = [];
-  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  while (walker.nextNode()) {
+    if (walker.currentNode instanceof Text) texts.push(walker.currentNode);
+  }
   const pattern =
     /(?<![\w@/.-])@([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?)(?![\w/-])|(?<![\w/&#])([\w.-]+\/[\w.-]+)?#(\d+)\b/gi;
   for (const text of texts) {

@@ -1,5 +1,7 @@
 /** What the server and the page say to each other. Times are epoch milliseconds. */
 
+import type { OutboxState } from "./outbox.ts";
+
 /** Whose move it is. `null` means that nobody the hub listens to has written yet. */
 export type Turn = "agent" | "me" | null;
 
@@ -57,20 +59,12 @@ export interface MessageView {
   deleted: boolean;
 }
 
-/**
- * - `queued`: saved, not tried yet.
- * - `sending`: GitHub has been asked.
- * - `unsure`: GitHub didn't answer in time, so the comment may or may not be there.
- * - `failed`: GitHub refused it. `error` says why.
- */
-export type OutboxState = "queued" | "sending" | "unsure" | "failed";
-
 export interface OutboxView {
   id: string;
   sender: string;
   senderKind: "me" | "agent";
   body: string;
-  state: OutboxState;
+  state: Exclude<OutboxState, "sent">;
   error: string | null;
   createdAt: number;
 }

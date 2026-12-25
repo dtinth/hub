@@ -5,7 +5,7 @@ export default defineConfig({
   testDir: "e2e",
   timeout: 45_000,
   forbidOnly: Boolean(process.env["CI"]),
-  reporter: [["list"]],
+  reporter: process.env["CI"] ? [["list"], ["github"]] : [["list"]],
   use: { locale: "en-US", timezoneId: "Asia/Bangkok", trace: "retain-on-failure" },
   projects: [
     { name: "phone", use: { ...devices["iPhone 15"] } },

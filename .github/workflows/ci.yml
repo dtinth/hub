@@ -26,7 +26,7 @@ jobs:
       - name: Format, lint and types
         run: pnpm run check
       - name: Unit tests
-        run: pnpm run test
+        run: pnpm run test --coverage
 
   browser:
     runs-on: ubuntu-latest

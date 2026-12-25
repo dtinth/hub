@@ -108,6 +108,18 @@ describe("events from claw", () => {
     expect(view.channel.unread).toBe(0);
   });
 
+  test("a late edit of a deleted comment is taken without bringing it back", async () => {
+    const id = await world.bind(LINK);
+    const comment = world.github.comment(issue, BOT, "one");
+    world.tick();
+    world.github.edit(issue, comment, "a secret");
+    world.github.delete(issue, comment);
+    const [, edited, deleted] = world.github.events.splice(0);
+    await world.deliver(deleted!);
+    expect(await world.deliver(edited!)).toBe("stale");
+    expect((await world.channel(id)).messages[1]).toMatchObject({ deleted: true, body: "" });
+  });
+
   test("closing the issue shows on the channel, and older news can't open it again", async () => {
     const id = await world.bind(LINK);
     world.github.comment(issue, BOT, "bye");
@@ -268,10 +280,14 @@ describe("sending", () => {
   });
 
   test("messages reach GitHub in the order they were written", async () => {
+    let release = () => {};
+    world.github.holdNextComment = new Promise((resolve) => (release = resolve));
     for (const body of ["one", "two", "three"]) {
       // The page waits for the hub's answer, not for GitHub's.
       await world.call("POST", `/channels/${id}/messages`, { id: `message-${body}`, body });
     }
+    await world.settle();
+    release();
     await world.settle();
     expect(comments()).toEqual(["one", "two", "three"]);
   });
@@ -319,6 +335,44 @@ describe("sending", () => {
     await world.settle();
     expect(comments()).toEqual(["A"]);
     expect((await world.channel(id)).outbox).toEqual([]);
+  });
+
+  test("an earlier comment with the same words doesn't stand in for a lost one", async () => {
+    await world.send(id, "ok");
+    world.github.failNextComment = "no_answer";
+    await world.send(id, "ok");
+    expect((await world.channel(id)).outbox).toMatchObject([{ state: "unsure", body: "ok" }]);
+  });
+
+  test("when an event is matched to the wrong one of two equal messages, the answer corrects it", async () => {
+    world.github.failNextComment = "no_answer";
+    const lost = await world.send(id, "ok");
+    const second = crypto.randomUUID();
+    world.store.enqueue(id, second, "ok");
+    world.store.startSending(second);
+    const comment = world.github.comment(issue, "dtinth", "ok");
+    expect(await world.deliverAll()).toEqual(["own"]);
+    expect(world.store.outboxRow(lost)?.state).toBe("sent");
+    world.store.settle(second, {
+      externalId: String(comment.id),
+      author: "dtinth",
+      authorKind: "me",
+      body: "ok",
+      url: "",
+      createdAt: comment.createdAt,
+      updatedAt: comment.updatedAt,
+    });
+    expect(world.store.outboxRow(lost)?.state).toBe("unsure");
+    expect(world.store.outboxRow(second)?.state).toBe("sent");
+  });
+
+  test("a hub whose clock runs ahead doesn't miss that the agent answered", async () => {
+    world.github.clockBehindMs = 90_000;
+    await world.send(id, "go on");
+    world.tick(20);
+    world.github.comment(issue, BOT, "@dtinth done");
+    await world.deliverAll();
+    expect((await world.channel(id)).channel.turn).toBe("me");
   });
 
   test("a refusal keeps the text, says why, and can be dropped", async () => {

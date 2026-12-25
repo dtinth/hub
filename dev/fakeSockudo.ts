@@ -9,7 +9,7 @@ import { type WebSocket, WebSocketServer } from "ws";
 
 export class FakeSockudo {
   readonly key = "hub-key";
-  readonly secret = "hub-secret";
+  readonly secret = "sockudo-app-secret";
   readonly appId = "hub";
   /** What reached a subscriber or was refused, for tests to look at. */
   readonly log: string[] = [];
@@ -54,7 +54,7 @@ export class FakeSockudo {
   #event(method: string, url: URL, body: string): [number, string] {
     const query = [...url.searchParams]
       .filter(([name]) => name !== "auth_signature")
-      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .toSorted(([a], [b]) => (a < b ? -1 : 1))
       .map(([name, value]) => `${name}=${value}`)
       .join("&");
     const fresh =

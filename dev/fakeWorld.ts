@@ -1,20 +1,15 @@
 /**
- * The whole hub on this computer, with stand-ins for GitHub, claw and Sockudo. The browser tests use
- * it, and `pnpm dev:fake` opens it for a look around.
+ * The built hub in a process of its own, with stand-ins for GitHub, claw and Sockudo around it. The
+ * browser tests use it, and `pnpm dev:fake` opens it for a look around.
  */
-import { mkdtempSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, type ServerType } from "@hono/node-server";
-import { createApp } from "../src/server/app.ts";
-import { type Config, loadConfig } from "../src/server/config.ts";
-import { type Db, openDb } from "../src/server/db.ts";
-import { createGitHubApi } from "../src/server/github.ts";
-import { servePage } from "../src/server/page.ts";
-import { createSignal } from "../src/server/sockudo.ts";
-import { Store } from "../src/server/store.ts";
 import { type FakeEvent, FakeGitHub, type FakeIssue, signEvent } from "./fakeGitHub.ts";
 import { FakeSockudo } from "./fakeSockudo.ts";
 
@@ -29,77 +24,101 @@ const listen = (fetch: (request: Request) => Response | Promise<Response>, port:
     );
   });
 
+const EVENT_SECRET = "event-secret-".padEnd(32, "e");
+const SESSION_SECRET = "session-secret-".padEnd(32, "s");
+
 export class FakeWorld {
   readonly github = new FakeGitHub();
   readonly sockudo = new FakeSockudo();
   readonly #folder = mkdtempSync(join(tmpdir(), "hub-"));
-  config!: Config;
   url = "";
-  #hub: ServerType | null = null;
-  #db: Db | null = null;
+  /** Everything the hub has printed. */
+  output = "";
+  #hub: ChildProcess | null = null;
   #gitHubServer: ServerType | null = null;
-  #port = 0;
+  #environment: Record<string, string> = {};
 
   async start(port = 0): Promise<this> {
     await this.sockudo.listen();
-    const gitHub = await listen(this.github.app.fetch as never, 0);
+    const gitHub = await listen(this.github.app.fetch, 0);
     this.#gitHubServer = gitHub.server;
     // The hub's own address has to be known before it starts, so find a free one first.
     const probe = await listen(() => new Response(""), port);
-    this.#port = probe.port;
     await new Promise((resolve) => probe.server.close(resolve));
-    this.url = `http://localhost:${this.#port}`;
+    this.url = `http://localhost:${probe.port}`;
     const gitHubUrl = `http://localhost:${gitHub.port}`;
-    this.config = loadConfig({
+    this.#environment = {
       BASE_URL: this.url,
+      PORT: String(probe.port),
       DATA_DIR: this.#folder,
-      SESSION_SECRET: "s".repeat(32),
-      EVENT_SECRET: "e".repeat(32),
+      SESSION_SECRET,
+      EVENT_SECRET,
       GITHUB_CLIENT_ID: "client",
-      GITHUB_CLIENT_SECRET: "client-secret",
+      GITHUB_CLIENT_SECRET: "github-client-secret",
       GITHUB_API_URL: gitHubUrl,
       GITHUB_WEB_URL: gitHubUrl,
       SOCKUDO_URL: this.sockudo.url,
       SOCKUDO_APP_ID: this.sockudo.appId,
       SOCKUDO_APP_KEY: this.sockudo.key,
       SOCKUDO_APP_SECRET: this.sockudo.secret,
-    });
+    };
     this.github.onEvent = (event) => void this.#forward(event);
     await this.startHub();
     return this;
   }
 
   async startHub(): Promise<void> {
-    const { config } = this;
-    this.#db = openDb(join(this.#folder, "hub.db"));
-    const store = new Store(this.#db, { me: config.allowedLogin });
-    store.recoverAfterRestart();
-    const app = createApp({
-      config,
-      store,
-      github: createGitHubApi(config),
-      signal: createSignal(config.sockudo!),
-      page: servePage(fileURLToPath(new URL("../dist/web", import.meta.url)), config),
-      log: () => {},
+    const main = fileURLToPath(new URL("../dist/server/main.mjs", import.meta.url));
+    const hub = spawn(process.execPath, [main], {
+      env: { PATH: process.env["PATH"], ...this.#environment },
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    this.#hub = (await listen(app.fetch as never, this.#port)).server;
+    this.#hub = hub;
+    for (const stream of [hub.stdout, hub.stderr]) {
+      stream.on("data", (chunk: Buffer) => (this.output += chunk.toString("utf8")));
+    }
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (hub.exitCode !== null) throw new Error(`The hub stopped:\n${this.output}`);
+      const up = await fetch(`${this.url}/healthz`).then(
+        (response) => response.ok,
+        () => false,
+      );
+      if (up) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`The hub didn't start:\n${this.output}`);
   }
 
-  /** Stops only the hub, as a deploy does. */
-  async stopHub(): Promise<void> {
-    const server = this.#hub;
+  /** Stops the hub the way a deploy does. Returns its exit code. */
+  async stopHub(): Promise<number | null> {
+    const hub = this.#hub;
     this.#hub = null;
-    await new Promise<void>((resolve) => {
-      server?.close(() => resolve());
-      if (server && "closeAllConnections" in server) server.closeAllConnections();
-    });
-    this.#db?.close();
+    if (!hub) return null;
+    const exited = once(hub, "exit");
+    hub.kill("SIGTERM");
+    await exited;
+    return hub.exitCode;
   }
 
   async stop(): Promise<void> {
-    if (this.#hub) await this.stopHub();
+    await this.stopHub();
     this.sockudo.close();
     this.#gitHubServer?.close();
+  }
+
+  /** Every secret that turned up in what the hub printed or saved. There should be none. */
+  leaks(): string[] {
+    const saved = readdirSync(this.#folder).map((name) =>
+      readFileSync(join(this.#folder, name)).toString("latin1"),
+    );
+    const text = [this.output, ...saved].join("\n");
+    return Object.entries({
+      "GitHub token": this.github.token,
+      SESSION_SECRET,
+      EVENT_SECRET,
+      GITHUB_CLIENT_SECRET: "github-client-secret",
+      SOCKUDO_APP_SECRET: this.sockudo.secret,
+    }).flatMap(([name, value]) => (text.includes(value) ? [name] : []));
   }
 
   /** What claw does with an event, with less patience between tries. */
@@ -110,7 +129,7 @@ export class FakeWorld {
           method: "POST",
           headers: {
             "x-github-event": event.name,
-            "x-hub-signature-256": signEvent(this.config.eventSecret, event.body),
+            "x-hub-signature-256": signEvent(EVENT_SECRET, event.body),
           },
           body: event.body,
         });

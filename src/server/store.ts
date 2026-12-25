@@ -7,19 +7,20 @@
  */
 import { randomUUID } from "node:crypto";
 import { excerpt, mentions, sameText } from "../shared/text.ts";
+import { DISCARDABLE, OUTBOX_STATES, type OutboxState, statesBefore } from "../shared/outbox.ts";
 import type {
   AuthorKind,
   ChannelSummary,
   ChannelView,
   MessageView,
   OtherThread,
-  OutboxState,
   OutboxView,
   StateView,
   ThreadView,
   Turn,
 } from "../shared/types.ts";
 import { type Db, transaction } from "./db.ts";
+import { oneOf } from "./unknown.ts";
 
 export interface ThreadInfo {
   repo: string;
@@ -65,10 +66,10 @@ export interface Received {
   callsAgent: boolean;
 }
 
-export interface OutboxRow extends OutboxView {
+export interface OutboxRow extends Omit<OutboxView, "state"> {
+  state: OutboxState;
   channelId: string;
   attemptedAt: number | null;
-  sent: boolean;
 }
 
 export interface ChannelTarget {
@@ -87,6 +88,10 @@ export interface Sender {
 }
 
 type Row = Record<string, unknown>;
+
+const inList = (states: readonly OutboxState[]) => `(${states.map((s) => `'${s}'`).join(", ")})`;
+/** The SQL condition that lets a message into a state only from the states before it. */
+const mayBecome = (next: OutboxState) => `state IN ${inList(statesBefore(next))}`;
 
 /** Clocks differ a little, and GitHub drops the milliseconds. */
 const CLOCK_SLACK_MS = 2 * 60_000;
@@ -360,7 +365,8 @@ export class Store {
   startSending(id: string): boolean {
     const result = this.#db
       .prepare(
-        "UPDATE outbox SET state = 'sending', error = NULL, attempted_at = ? WHERE id = ? AND state = 'queued'",
+        `UPDATE outbox SET state = 'sending', error = NULL, attempted_at = ?
+         WHERE id = ? AND ${mayBecome("sending")}`,
       )
       .run(this.#now(), id);
     return Number(result.changes) === 1;
@@ -398,7 +404,8 @@ export class Store {
   markUnsent(id: string, state: "failed" | "unsure", error: string): void {
     this.#db
       .prepare(
-        "UPDATE outbox SET state = ?, error = ? WHERE id = ? AND state IN ('sending', 'unsure', 'queued')",
+        `UPDATE outbox SET state = ?, error = ? WHERE id = ? AND ${mayBecome(state)}
+           AND state <> 'sent'`,
       )
       .run(state, error, id);
   }
@@ -407,7 +414,7 @@ export class Store {
   requeue(id: string): boolean {
     const result = this.#db
       .prepare(
-        "UPDATE outbox SET state = 'queued', error = NULL WHERE id = ? AND state IN ('failed', 'unsure')",
+        `UPDATE outbox SET state = 'queued', error = NULL WHERE id = ? AND ${mayBecome("queued")}`,
       )
       .run(id);
     return Number(result.changes) === 1;
@@ -416,7 +423,7 @@ export class Store {
   /** Drops a message that isn't on its way. */
   discard(id: string): boolean {
     const result = this.#db
-      .prepare("DELETE FROM outbox WHERE id = ? AND state IN ('failed', 'unsure', 'queued')")
+      .prepare(`DELETE FROM outbox WHERE id = ? AND state IN ${inList(DISCARDABLE)}`)
       .run(id);
     return Number(result.changes) === 1;
   }
@@ -469,7 +476,7 @@ export class Store {
     const rows = this.#db
       .prepare(
         `SELECT * FROM outbox WHERE channel_id = ? AND sender_kind = ?
-           AND state IN ('sending', 'unsure') ORDER BY attempted_at, rowid`,
+           AND ${mayBecome("sent")} ORDER BY attempted_at, rowid`,
       )
       .all(String(channel["id"]), message.authorKind);
     return (
@@ -628,26 +635,14 @@ export class Store {
       .prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?")
       .get(target.threadId);
     const outbox = this.#db
-      .prepare(
-        "SELECT * FROM outbox WHERE channel_id = ? AND state <> 'sent' ORDER BY created_at, rowid",
-      )
+      .prepare("SELECT * FROM outbox WHERE channel_id = ? ORDER BY created_at, rowid")
       .all(id);
     return {
       channel: summary,
-      messages: rows.reverse().map(toMessageView),
+      messages: rows.toReversed().map(toMessageView),
       olderCount: Number(total!["n"]) - rows.length,
       readUpTo: target.readUpTo,
-      outbox: outbox
-        .map(toOutboxRow)
-        .map(({ id, sender, senderKind, body, state, error, createdAt }) => ({
-          id,
-          sender,
-          senderKind,
-          body,
-          state,
-          error,
-          createdAt,
-        })),
+      outbox: outbox.flatMap((row) => toOutboxView(toOutboxRow(row)) ?? []),
     };
   }
 
@@ -667,7 +662,7 @@ export class Store {
         id: String(row["channel_id"]),
         name: String(row["name"]),
         status: row["status"] === "done" ? "done" : "open",
-        turn: text(row["turn"]) as Turn,
+        turn: row["turn"] === null ? null : oneOf(row["turn"], ["agent", "me"]),
         unread: Number(row["unread"]),
         unsent: Number(row["unsent"]),
         lastActivityAt:
@@ -698,7 +693,7 @@ function toThreadView(row: Row): ThreadView {
     kind: row["kind"] === "pull" ? "pull" : "issue",
     title: String(row["title"]),
     url: String(row["url"]),
-    state: String(row["state"]) as ThreadView["state"],
+    state: oneOf(row["state"], ["open", "closed", "merged"]),
     private: Number(row["private"]) === 1,
   };
 }
@@ -707,7 +702,7 @@ function toMessageView(row: Row): MessageView {
   return {
     id: Number(row["id"]),
     author: String(row["author"]),
-    authorKind: String(row["author_kind"]) as AuthorKind,
+    authorKind: oneOf(row["author_kind"], ["me", "agent", "other"]),
     body: String(row["body"]),
     url: String(row["url"]),
     createdAt: Number(row["created_at"]),
@@ -717,6 +712,13 @@ function toMessageView(row: Row): MessageView {
   };
 }
 
+/** What the page shows. A sent message is a comment by now, so it has no place in the outbox. */
+function toOutboxView(row: OutboxRow): OutboxView | null {
+  const { id, sender, senderKind, body, state, error, createdAt } = row;
+  if (state === "sent") return null;
+  return { id, sender, senderKind, body, state, error, createdAt };
+}
+
 function toOutboxRow(row: Row): OutboxRow {
   return {
     id: String(row["id"]),
@@ -724,8 +726,7 @@ function toOutboxRow(row: Row): OutboxRow {
     sender: String(row["sender"]),
     senderKind: row["sender_kind"] === "agent" ? "agent" : "me",
     body: String(row["body"]),
-    state: String(row["state"]) as OutboxState,
-    sent: row["state"] === "sent",
+    state: oneOf(row["state"], OUTBOX_STATES),
     error: text(row["error"]),
     createdAt: Number(row["created_at"]),
     attemptedAt: time(row["attempted_at"]),

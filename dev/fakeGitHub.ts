@@ -47,13 +47,18 @@ export class FakeGitHub {
   login = "dtinth";
   token = "gho_fake";
   failNextComment: Failure | null = null;
+  /** Holds back the next comment until this resolves. */
+  holdNextComment: Promise<void> | null = null;
   requests: string[] = [];
+  /** How far GitHub's clock is behind the hub's. */
+  clockBehindMs = 0;
   onEvent: ((event: FakeEvent) => void) | null = null;
   #nextId = 1001;
   readonly #now: () => number;
 
   constructor(options: { now?: () => number } = {}) {
-    this.#now = options.now ?? Date.now;
+    const clock = options.now ?? Date.now;
+    this.#now = () => clock() - this.clockBehindMs;
     this.#routes();
   }
 
@@ -224,7 +229,10 @@ export class FakeGitHub {
     app.post("/repos/:owner/:name/issues/:number/comments", async (c) => {
       const issue = find(`${c.req.param("owner")}/${c.req.param("name")}`, c.req.param("number"));
       const failure = this.failNextComment;
+      const hold = this.holdNextComment;
       this.failNextComment = null;
+      this.holdNextComment = null;
+      await hold;
       if (typeof failure === "number") {
         return Response.json({ message: "Validation Failed" }, { status: failure });
       }

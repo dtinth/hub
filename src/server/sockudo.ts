@@ -6,13 +6,14 @@
  */
 import { createHash, createHmac } from "node:crypto";
 import type { SockudoConfig } from "./config.ts";
+import type { Secret } from "./secret.ts";
 
 /** The page listens here. Each box gets a channel of its own later. */
 export const PAGE_CHANNEL = "private-hub";
 const EVENT = "changed";
 
-const sign = (secret: string, value: string) =>
-  createHmac("sha256", secret).update(value).digest("hex");
+const sign = (secret: Secret, value: string) =>
+  createHmac("sha256", secret.reveal()).update(value).digest("hex");
 
 /** Proves to Sockudo that the hub lets this connection listen to a private channel. */
 export function signSubscription(config: SockudoConfig, socketId: string, channel: string): string {

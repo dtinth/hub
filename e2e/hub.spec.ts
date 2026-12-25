@@ -1,3 +1,4 @@
+import { AxeBuilder } from "@axe-core/playwright";
 import { expect, type Page, test as base } from "@playwright/test";
 import type { FakeIssue } from "../dev/fakeGitHub.ts";
 import { FakeWorld } from "../dev/fakeWorld.ts";
@@ -16,12 +17,15 @@ const test = base.extend<{
     const world = await new FakeWorld().start();
     await use(world);
     await world.stop();
+    expect(world.leaks(), "secrets in the logs or the database").toEqual([]);
   },
   sample: async ({ world }, use) => use(world.sample()),
   snap: async ({ page }, use, info) => {
     await use(async (name) => {
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: `screenshots/${info.project.name}-${name}.png` });
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      expect(violations.map(({ id, nodes }) => `${id}: ${nodes[0]?.html}`)).toEqual([]);
     });
   },
 });
@@ -105,7 +109,8 @@ test("an answer shows up by itself, and other activity stays folded", async ({
 }) => {
   await signIn(page, world);
   await addChannel(page, sample.sidebar, "claw sidebar");
-  await backToList(page);
+  // An open channel counts as read, so leave it.
+  await page.goto(world.url);
   await expect(page.getByRole("status")).toHaveText("Live");
 
   // The page's own check runs once a minute, so only the signal can bring these in time.
@@ -134,7 +139,7 @@ test("a deploy of the hub loses nothing and doubles nothing", async ({
   await addChannel(page, sample.sidebar, "claw sidebar");
   await expect.poll(() => world.sockudo.subscribers("private-hub")).toBe(1);
 
-  await world.stopHub();
+  expect(await world.stopHub()).toBe(0);
   await box(page).fill("Sent while the hub was away");
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText("Waiting for the hub")).toBeVisible();

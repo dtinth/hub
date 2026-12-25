@@ -1,5 +1,5 @@
 import { useStore } from "@nanostores/react";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { parseQuickReplies } from "../../shared/text.ts";
 import type { ChannelView } from "../../shared/types.ts";
 import {
@@ -8,20 +8,18 @@ import {
   $gitHubSignedOut,
   $unsaved,
   changeChannel,
-  markRead,
   refreshFromGitHub,
   removeChannel,
 } from "../hub.ts";
+import { useFollowEnd } from "../hooks/useFollowEnd.ts";
+import { useMarkRead } from "../hooks/useMarkRead.ts";
 import { silence } from "../time.ts";
 import { Composer } from "./Composer.tsx";
 import { BackIcon, DoneIcon, DownIcon, LockIcon, MoreIcon, OutIcon } from "./icons.tsx";
 import { Message, Pending } from "./Message.tsx";
 import { PageLink } from "./Sidebar.tsx";
-import { useAction } from "./useAction.ts";
-import { useNow } from "./useNow.ts";
-
-/** Within this many pixels of the end, new messages keep the end in view. */
-const NEAR_END = 120;
+import { useAction } from "../hooks/useAction.ts";
+import { useNow } from "../hooks/useNow.ts";
 
 export function ChannelPane({ id }: { id: string }) {
   const view = useStore($channel);
@@ -48,55 +46,15 @@ function Conversation({ view }: { view: ChannelView }) {
     (message) => message.channelId === channel.id && !outbox.some(({ id }) => id === message.id),
   );
   const gitHubSignedOut = useStore($gitHubSignedOut);
-  const scroller = useRef<HTMLDivElement>(null);
-  const divider = useRef<HTMLDivElement>(null);
-  const [atEnd, setAtEnd] = useState(true);
   // Where the news began when this channel was opened. It stays there while the channel is open.
   const [newsAfter] = useState(view.readUpTo);
-  const firstNew = messages.find(
+  const newsStart = messages.find(
     (message) => message.id > newsAfter && message.authorKind !== "me" && !message.deleted,
   );
-  const lastId = messages.reduce((highest, message) => Math.max(highest, message.id), 0);
-  const count = messages.length + outbox.length + unsaved.length;
-
-  const toEnd = (behavior: ScrollBehavior) => {
-    const element = scroller.current;
-    element?.scrollTo({ top: element.scrollHeight, behavior });
-  };
-
-  // Start at the first new message, or at the end when nothing is new.
-  useLayoutEffect(() => {
-    if (divider.current) divider.current.scrollIntoView({ block: "start" });
-    else toEnd("instant");
-  }, []);
-
-  const shown = useRef(count);
-  useLayoutEffect(() => {
-    if (count > shown.current && atEnd) toEnd("smooth");
-    shown.current = count;
-  }, [count, atEnd]);
-
-  // Pictures and fonts arrive late and push the end away, so follow it.
-  useEffect(() => {
-    const element = scroller.current;
-    const content = element?.firstElementChild;
-    if (!element || !content || !atEnd) return;
-    const observer = new ResizeObserver(() => toEnd("instant"));
-    observer.observe(content);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [atEnd]);
-
-  useEffect(() => {
-    const seen = () => {
-      if (document.visibilityState === "visible" && lastId > view.readUpTo) {
-        void markRead(channel.id, lastId);
-      }
-    };
-    seen();
-    document.addEventListener("visibilitychange", seen);
-    return () => document.removeEventListener("visibilitychange", seen);
-  }, [channel.id, lastId, view.readUpTo]);
+  const { scroller, firstNew, atEnd, onScroll, toEnd, stayAtEnd } = useFollowEnd(
+    messages.length + outbox.length + unsaved.length,
+  );
+  useMarkRead(view);
 
   const latest = messages.at(-1);
   const quickReplies =
@@ -107,14 +65,7 @@ function Conversation({ view }: { view: ChannelView }) {
   return (
     <div className="channel">
       <ChannelTop view={view} />
-      <div
-        className="messages"
-        ref={scroller}
-        onScroll={(event) => {
-          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-          setAtEnd(scrollHeight - scrollTop - clientHeight < NEAR_END);
-        }}
-      >
+      <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
           {view.olderCount > 0 && (
             <a className="older" href={thread.url} target="_blank" rel="noopener noreferrer">
@@ -123,8 +74,8 @@ function Conversation({ view }: { view: ChannelView }) {
           )}
           {messages.map((message) => (
             <Fragment key={message.id}>
-              {message === firstNew && (
-                <div className="divider" ref={divider}>
+              {message === newsStart && (
+                <div className="divider" ref={firstNew}>
                   New
                 </div>
               )}
@@ -151,7 +102,7 @@ function Conversation({ view }: { view: ChannelView }) {
         channelId={channel.id}
         thread={thread}
         quickReplies={quickReplies}
-        onSent={() => setAtEnd(true)}
+        onSent={stayAtEnd}
       />
     </div>
   );

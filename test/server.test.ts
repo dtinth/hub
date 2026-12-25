@@ -1,11 +1,13 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { describe, expect, test } from "vite-plus/test";
 import { safePath } from "../src/server/app.ts";
 import { ConfigError, loadConfig } from "../src/server/config.ts";
 import { openDb } from "../src/server/db.ts";
 import { readThread } from "../src/server/github.ts";
+import { Secret } from "../src/server/secret.ts";
 import { sealSession, openSession } from "../src/server/session.ts";
 import { signSubscription, signTrigger } from "../src/server/sockudo.ts";
 import { testConfig, World } from "./world.ts";
@@ -35,6 +37,14 @@ describe("settings", () => {
     });
     expect(sockudo).toBeNull();
   });
+});
+
+test("a secret doesn't show itself", () => {
+  const secret = new Secret("hunter2");
+  const shown = [String(secret), JSON.stringify({ secret }), inspect({ secret })];
+  expect(shown.join()).not.toContain("hunter2");
+  expect(inspect(testConfig, { depth: 9 })).not.toContain("hub-secret");
+  expect(secret.reveal()).toBe("hunter2");
 });
 
 describe("signing in", () => {
@@ -89,7 +99,10 @@ describe("signing in", () => {
       (await world.app.request("/api/state", { headers: { cookie } })).status;
     expect(await ask(await world.cookie())).toBe(200);
     expect(await ask(await world.cookie("stranger"))).toBe(401);
-    const forged = await sealSession({ login: "dtinth", token: "x" }, "another secret");
+    const forged = await sealSession(
+      { login: "dtinth", token: new Secret("x") },
+      new Secret("another secret"),
+    );
     expect(await ask(`__Host-hub_session=${forged}`)).toBe(401);
     expect(await ask("")).toBe(401);
     expect(await openSession("nonsense", testConfig.sessionSecret)).toBeNull();
@@ -118,7 +131,7 @@ describe("Sockudo signatures", () => {
   const config = {
     appId: "3",
     key: "278d425bdf160c739803",
-    secret: "7ad3773142a6692b25b8",
+    secret: new Secret("7ad3773142a6692b25b8"),
     url: "",
     apiUrl: "",
   };

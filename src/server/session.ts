@@ -6,10 +6,11 @@
  */
 import { createHash } from "node:crypto";
 import { EncryptJWT, jwtDecrypt } from "jose";
+import { Secret } from "./secret.ts";
 
 export interface Session {
   login: string;
-  token: string;
+  token: Secret;
   issuedAt: number;
 }
 
@@ -17,20 +18,21 @@ export interface Session {
 export const SESSION_SECONDS = 365 * 24 * 60 * 60;
 export const SESSION_RENEW_MS = 24 * 60 * 60_000;
 
-const keyOf = (secret: string) => createHash("sha256").update(`hub-session:${secret}`).digest();
+const keyOf = (secret: Secret) =>
+  createHash("sha256").update(`hub-session:${secret.reveal()}`).digest();
 
 export async function sealSession(
   session: Pick<Session, "login" | "token">,
-  secret: string,
+  secret: Secret,
 ): Promise<string> {
-  return new EncryptJWT({ login: session.login, token: session.token })
+  return new EncryptJWT({ login: session.login, token: session.token.reveal() })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setIssuedAt()
     .setExpirationTime(`${SESSION_SECONDS}s`)
     .encrypt(keyOf(secret));
 }
 
-export async function openSession(cookie: string, secret: string): Promise<Session | null> {
+export async function openSession(cookie: string, secret: Secret): Promise<Session | null> {
   try {
     const { payload } = await jwtDecrypt(cookie, keyOf(secret), {
       keyManagementAlgorithms: ["dir"],
@@ -38,7 +40,7 @@ export async function openSession(cookie: string, secret: string): Promise<Sessi
     });
     const { login, token, iat } = payload;
     if (typeof login !== "string" || typeof token !== "string") return null;
-    return { login, token, issuedAt: (iat ?? 0) * 1000 };
+    return { login, token: new Secret(token), issuedAt: (iat ?? 0) * 1000 };
   } catch {
     return null;
   }

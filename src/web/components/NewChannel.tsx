@@ -4,7 +4,7 @@ import { parseThreadRef } from "../../shared/text.ts";
 import { createChannel } from "../hub.ts";
 import { PageLink } from "./Sidebar.tsx";
 import { BackIcon } from "./icons.tsx";
-import { useAction } from "./useAction.ts";
+import { useAction } from "../hooks/useAction.ts";
 
 export function NewChannel({ thread }: { thread?: ThreadRef }) {
   const [typed, setTyped] = useState("");

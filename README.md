@@ -97,8 +97,7 @@ pnpm check                    # format, lint and types
 pnpm e2e                      # the page on a phone, a tablet and a desktop
 ```
 
-- `src/server/store.ts` holds the rules: what is new, whose turn it is, and what happens to a message on its way out.
-- `src/server/courier.ts` posts to GitHub and catches up.
-- `src/web/hub.ts` keeps the page current.
-- `dev/` has the stand-ins for GitHub, claw and Sockudo that the tests use.
+- [docs/feature-map.md](docs/feature-map.md): every feature, where it lives and the tests that prove it.
+- [docs/states.md](docs/states.md): what can happen to a message, and whose turn it is.
+- [AGENTS.md](AGENTS.md): the rules for changing the hub, for people and for agents.
 - CI puts the pictures of its last run on the [`screenshots`](https://github.com/dtinth/hub/tree/screenshots) branch.

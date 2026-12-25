@@ -1,7 +1,9 @@
 /** Everything that knows what GitHub's data looks like: its API, its sign-in and its events. */
 import type { AuthorKind } from "../shared/types.ts";
 import type { Config } from "./config.ts";
+import { Secret } from "./secret.ts";
 import type { IncomingMessage, Occasion, ThreadInfo } from "./store.ts";
+import { type Json, objectOr, stringOr } from "./unknown.ts";
 
 /** GitHub said no. `status` is its answer. */
 export class GitHubError extends Error {
@@ -21,11 +23,6 @@ export class GitHubUnclearError extends Error {
 
 // ── Reading GitHub's data ─────────────────────────────────────────────────────────────────────
 
-type Json = Record<string, unknown>;
-
-const object = (value: unknown): Json | null =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null;
-const string = (value: unknown): string => (typeof value === "string" ? value : "");
 const when = (value: unknown): number | null => {
   const ms = typeof value === "string" ? Date.parse(value) : Number.NaN;
   return Number.isNaN(ms) ? null : ms;
@@ -59,14 +56,14 @@ function readMessage(
   const createdAt = when(source["created_at"]);
   if (createdAt === null) return null;
   // GitHub shows a deleted account as "ghost" and sends no user for it.
-  const author = string(object(source["user"])?.["login"]) || "ghost";
-  const app = string(object(source["performed_via_github_app"])?.["slug"]) || null;
+  const author = stringOr(objectOr(source["user"])?.["login"]) || "ghost";
+  const app = stringOr(objectOr(source["performed_via_github_app"])?.["slug"]) || null;
   return {
     externalId,
     author,
     authorKind: kindOf(who, author, app),
-    body: string(source["body"]),
-    url: string(source["html_url"]),
+    body: stringOr(source["body"]),
+    url: stringOr(source["html_url"]),
     createdAt,
     updatedAt: updatedAt ?? createdAt,
   };
@@ -91,15 +88,15 @@ export function readThread(repo: string, isPrivate: boolean, issue: Json): Threa
   const number = issue["number"];
   const updatedAt = when(issue["updated_at"]);
   if (typeof number !== "number" || updatedAt === null || repo === "") return null;
-  const asPull = object(issue["pull_request"]);
+  const asPull = objectOr(issue["pull_request"]);
   const isPull = asPull !== null || "merged_at" in issue;
   const merged = Boolean(asPull?.["merged_at"] ?? issue["merged_at"]);
   return {
     repo,
     number,
     kind: isPull ? "pull" : "issue",
-    title: string(issue["title"]),
-    url: string(issue["html_url"]),
+    title: stringOr(issue["title"]),
+    url: stringOr(issue["html_url"]),
     state: merged ? "merged" : issue["state"] === "closed" ? "closed" : "open",
     private: isPrivate,
     updatedAt,
@@ -115,23 +112,23 @@ export type GitHubNews =
 
 /** Reads one webhook event. Null for the many kinds that the hub has no use for. */
 export function readEvent(who: Who, name: string, payload: unknown): GitHubNews | null {
-  const event = object(payload);
-  const repository = object(event?.["repository"]);
+  const event = objectOr(payload);
+  const repository = objectOr(event?.["repository"]);
   if (!event || !repository) return null;
-  const action = string(event["action"]);
-  const sender = string(object(event["sender"])?.["login"]);
+  const action = stringOr(event["action"]);
+  const sender = stringOr(objectOr(event["sender"])?.["login"]);
   const editor = { login: sender, kind: kindOf(who, sender, null) };
-  const source = object(event["issue"]) ?? object(event["pull_request"]);
+  const source = objectOr(event["issue"]) ?? objectOr(event["pull_request"]);
   if (!source) return null;
   const thread = readThread(
-    string(repository["full_name"]),
+    stringOr(repository["full_name"]),
     repository["private"] === true,
     source,
   );
   if (!thread) return null;
 
   if (name === "issue_comment") {
-    const comment = object(event["comment"]);
+    const comment = objectOr(event["comment"]);
     const message = comment && readComment(who, comment);
     if (!message) return null;
     if (action === "deleted") return { type: "deleted", thread, message };
@@ -144,7 +141,7 @@ export function readEvent(who: Who, name: string, payload: unknown): GitHubNews 
     return { type: "thread", thread };
   }
   if (name === "issues" || name === "pull_request") {
-    const bodyChanged = object(object(event["changes"])?.["body"]) !== null;
+    const bodyChanged = objectOr(objectOr(event["changes"])?.["body"]) !== null;
     if (action === "opened" || (action === "edited" && bodyChanged)) {
       const message = readIssueBody(who, source);
       if (!message) return null;
@@ -167,24 +164,24 @@ export interface FetchedThread {
 
 export interface GitHubApi {
   authorizeUrl(params: { state: string; challenge: string; redirectUri: string }): string;
-  exchangeCode(params: { code: string; verifier: string; redirectUri: string }): Promise<string>;
-  login(token: string): Promise<string>;
+  exchangeCode(params: { code: string; verifier: string; redirectUri: string }): Promise<Secret>;
+  login(token: Secret): Promise<string>;
   /** The issue and its comments, or only the comments changed since a time. */
   fetchThread(
-    token: string,
+    token: Secret,
     repo: string,
     number: number,
     since: number | null,
   ): Promise<FetchedThread>;
   /** Only the comments changed since a time. */
   fetchComments(
-    token: string,
+    token: Secret,
     repo: string,
     number: number,
     since: number | null,
   ): Promise<IncomingMessage[]>;
   /** Posts in the name of whoever the token belongs to. */
-  postComment(token: string, repo: string, number: number, body: string): Promise<IncomingMessage>;
+  postComment(token: Secret, repo: string, number: number, body: string): Promise<IncomingMessage>;
 }
 
 const PAGE_SIZE = 100;
@@ -221,19 +218,19 @@ export function createGitHubApi(
     if (!response.ok) {
       throw new GitHubError(
         response.status,
-        string(object(data)?.["message"]) || "GitHub said no.",
+        stringOr(objectOr(data)?.["message"]) || "GitHub said no.",
       );
     }
     return data;
   }
 
-  const headers = (token: string) => ({
-    authorization: `Bearer ${token}`,
+  const headers = (token: Secret) => ({
+    authorization: `Bearer ${token.reveal()}`,
     accept: "application/vnd.github+json",
     "x-github-api-version": "2022-11-28",
     "user-agent": "dtinth-hub",
   });
-  const get = (token: string, path: string) => request(apiUrl + path, { headers: headers(token) });
+  const get = (token: Secret, path: string) => request(apiUrl + path, { headers: headers(token) });
   const issuePath = (repo: string, number: number) => {
     const [owner = "", name = ""] = repo.split("/");
     return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${number}`;
@@ -255,29 +252,32 @@ export function createGitHubApi(
     },
 
     async exchangeCode({ code, verifier, redirectUri }) {
-      const data = object(
+      const data = objectOr(
         await request(`${webUrl}/login/oauth/access_token`, {
           method: "POST",
           headers: { accept: "application/json", "content-type": "application/json" },
           body: JSON.stringify({
             client_id: clientId,
-            client_secret: clientSecret,
+            client_secret: clientSecret.reveal(),
             code,
             code_verifier: verifier,
             redirect_uri: redirectUri,
           }),
         }),
       );
-      const token = string(data?.["access_token"]);
+      const token = stringOr(data?.["access_token"]);
       if (token === "") {
         // GitHub answers 200 with an error inside when a code is wrong or used up.
-        throw new GitHubError(400, string(data?.["error_description"]) || "GitHub gave no token.");
+        throw new GitHubError(
+          400,
+          stringOr(data?.["error_description"]) || "GitHub gave no token.",
+        );
       }
-      return token;
+      return new Secret(token);
     },
 
     async login(token) {
-      const login = string(object(await get(token, "/user"))?.["login"]);
+      const login = stringOr(objectOr(await get(token, "/user"))?.["login"]);
       if (login === "") throw new GitHubUnclearError("GitHub's answer made no sense.");
       return login;
     },
@@ -287,12 +287,12 @@ export function createGitHubApi(
         get(token, issuePath(repo, number)),
         get(token, issuePath(repo, number).replace(/\/issues\/\d+$/, "")),
       ]);
-      const source = object(issue);
-      const about = object(repository);
+      const source = objectOr(issue);
+      const about = objectOr(repository);
       const thread =
         source &&
         about &&
-        readThread(string(about["full_name"]), about["private"] === true, source);
+        readThread(stringOr(about["full_name"]), about["private"] === true, source);
       if (!thread) throw new GitHubUnclearError("GitHub's answer made no sense.");
       return {
         thread,
@@ -309,7 +309,7 @@ export function createGitHubApi(
         const rows = await get(token, `${issuePath(repo, number)}/comments?${query}`);
         if (!Array.isArray(rows)) throw new GitHubUnclearError("GitHub's answer made no sense.");
         for (const row of rows) {
-          const comment = object(row);
+          const comment = objectOr(row);
           const message = comment && readComment(config, comment);
           if (message) comments.push(message);
         }
@@ -319,7 +319,7 @@ export function createGitHubApi(
     },
 
     async postComment(token, repo, number, body) {
-      const comment = object(
+      const comment = objectOr(
         await request(`${apiUrl}${issuePath(repo, number)}/comments`, {
           method: "POST",
           headers: { ...headers(token), "content-type": "application/json" },

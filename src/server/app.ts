@@ -7,14 +7,14 @@
  *
  * Every other address gets the page.
  */
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { parseThreadRef, shorten } from "../shared/text.ts";
 import type { ErrorView, MeView } from "../shared/types.ts";
 import type { Config } from "./config.ts";
-import { Courier, describe } from "./courier.ts";
+import { type Courier, describe } from "./courier.ts";
 import { type GitHubApi, GitHubError, GitHubUnclearError, readEvent } from "./github.ts";
 import {
   openSession,
@@ -23,15 +23,17 @@ import {
   SESSION_RENEW_MS,
   SESSION_SECONDS,
 } from "./session.ts";
+import { verifySignature } from "./signature.ts";
 import { PAGE_CHANNEL, type Signal, signSubscription } from "./sockudo.ts";
 import type { Store } from "./store.ts";
+import { isObject, type Json } from "./unknown.ts";
 
 export interface AppDeps {
   config: Config;
   store: Store;
   github: GitHubApi;
   signal: Signal;
-  courier?: Courier;
+  courier: Courier;
   /** Serves the built page. Left out in tests. */
   page?: MiddlewareHandler;
   log?: (message: string) => void;
@@ -59,21 +61,14 @@ class Problem extends Error {
   }
 }
 
-export function verifySignature(secret: string, body: Buffer, header: string | undefined): boolean {
-  const expected = Buffer.from(`sha256=${createHmac("sha256", secret).update(body).digest("hex")}`);
-  const received = Buffer.from(header ?? "");
-  return received.length === expected.length && timingSafeEqual(received, expected);
-}
-
 /** Only a path on this site, so that a link to the sign-in can't lead somewhere else. */
 export function safePath(path: string | undefined): string {
   return path !== undefined && /^\/(?![/\\])[^\s\\]*$/.test(path) ? path : "/";
 }
 
 export function createApp(deps: AppDeps): Hono<Env> {
-  const { config, store, github, signal } = deps;
+  const { config, store, github, signal, courier } = deps;
   const log = deps.log ?? ((message: string) => console.warn(message));
-  const courier = deps.courier ?? new Courier({ store, github, signal, log });
   const secure = config.baseUrl.startsWith("https://");
   const redirectUri = `${config.baseUrl}/auth/callback`;
   // The __Host- prefix keeps other sites on the same parent domain from setting these.
@@ -202,10 +197,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
     await next();
   });
 
-  const read = async (c: HubContext): Promise<Record<string, unknown>> => {
+  const read = async (c: HubContext): Promise<Json> => {
     const body: unknown = await c.req.json().catch(() => null);
-    if (body === null || typeof body !== "object") throw new Problem(400, "The body isn't JSON.");
-    return body as Record<string, unknown>;
+    if (!isObject(body)) throw new Problem(400, "The body isn't JSON.");
+    return body;
   };
   const channelId = (c: HubContext): string => {
     const id = c.req.param("id") ?? "";

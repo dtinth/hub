@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { ConfigError, loadConfig } from "./config.ts";
+import { Courier } from "./courier.ts";
 import { openDb } from "./db.ts";
 import { createGitHubApi } from "./github.ts";
 import { servePage } from "./page.ts";
@@ -17,11 +18,15 @@ function start(): void {
   const db = openDb(join(config.dataDir, "hub.db"));
   const store = new Store(db, { me: config.allowedLogin });
   store.recoverAfterRestart();
+  const github = createGitHubApi(config);
+  const signal = config.sockudo ? createSignal(config.sockudo) : noSignal;
+  const courier = new Courier({ store, github, signal });
   const app = createApp({
     config,
     store,
-    github: createGitHubApi(config),
-    signal: config.sockudo ? createSignal(config.sockudo) : noSignal,
+    github,
+    signal,
+    courier,
     // dist/server/main.mjs sits beside dist/web. When run from the source, that is the last build.
     page: servePage(
       process.env["WEB_DIR"] ??
@@ -38,13 +43,15 @@ function start(): void {
     );
   });
 
-  // Finish what is under way, then close the file, so a deploy cuts nothing in half.
+  // A deploy lets requests and posts to GitHub finish. Docker allows 10 seconds.
   const stop = () => {
+    setTimeout(() => process.exit(1), 9000).unref();
     server.close(() => {
-      db.close();
-      process.exit(0);
+      void courier.idle().then(() => {
+        db.close();
+        process.exit(0);
+      });
     });
-    setTimeout(() => process.exit(0), 8000).unref();
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
