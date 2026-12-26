@@ -1,0 +1,361 @@
+/**
+ * The hub's HTTP side, with three doors:
+ *
+ * - `/events/github` takes the events that claw forwards, signed the way GitHub signs its own.
+ * - `/auth` signs in the one person who may use the hub.
+ * - `/api` serves the page, for that person only.
+ *
+ * Every other address gets the page.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { parseThreadRef, shorten } from "../shared/text.ts";
+import type { ErrorView, MeView } from "../shared/types.ts";
+import type { Config } from "./config.ts";
+import { type Courier, describe } from "./courier.ts";
+import { type GitHubApi, GitHubError, GitHubUnclearError, readEvent } from "./github.ts";
+import {
+  openSession,
+  sealSession,
+  type Session,
+  SESSION_RENEW_MS,
+  SESSION_SECONDS,
+} from "./session.ts";
+import { verifySignature } from "./signature.ts";
+import { PAGE_CHANNEL, type Signal, signSubscription } from "./sockudo.ts";
+import type { Store } from "./store.ts";
+import { isObject, type Json } from "./unknown.ts";
+
+export interface AppDeps {
+  config: Config;
+  store: Store;
+  github: GitHubApi;
+  signal: Signal;
+  courier: Courier;
+  /** Serves the built page. Left out in tests. */
+  page?: MiddlewareHandler;
+  log?: (message: string) => void;
+}
+
+type Env = { Variables: { session: Session } };
+type HubContext = Context<Env>;
+
+/** GitHub's own limit for an event. */
+const MAX_EVENT_BYTES = 25 * 1024 * 1024;
+const MAX_API_BYTES = 1024 * 1024;
+/** GitHub's own limit for a comment. */
+const MAX_COMMENT_LENGTH = 65_536;
+/** Opening the page catches up on channels that nobody has looked at for this long. */
+const CATCH_UP_AGE_MS = 5 * 60_000;
+
+/** A problem that the page can show as it is. */
+class Problem extends Error {
+  constructor(
+    readonly status: 400 | 401 | 403 | 404 | 409 | 422 | 500,
+    message: string,
+    readonly code?: ErrorView["code"],
+  ) {
+    super(message);
+  }
+}
+
+/** Only a path on this site, so that a link to the sign-in can't lead somewhere else. */
+export function safePath(path: string | undefined): string {
+  return path !== undefined && /^\/(?![/\\])[^\s\\]*$/.test(path) ? path : "/";
+}
+
+export function createApp(deps: AppDeps): Hono<Env> {
+  const { config, store, github, signal, courier } = deps;
+  const log = deps.log ?? ((message: string) => console.warn(message));
+  const secure = config.baseUrl.startsWith("https://");
+  const redirectUri = `${config.baseUrl}/auth/callback`;
+  // The __Host- prefix keeps other sites on the same parent domain from setting these.
+  const SESSION_COOKIE = secure ? "__Host-hub_session" : "hub_session";
+  const LOGIN_COOKIE = secure ? "__Host-hub_login" : "hub_login";
+  const cookie = { httpOnly: true, secure, sameSite: "Lax", path: "/" } as const;
+
+  const app = new Hono<Env>();
+
+  app.use(async (c, next) => {
+    await next();
+    c.header("x-content-type-options", "nosniff");
+    c.header("referrer-policy", "no-referrer");
+    c.header("x-frame-options", "DENY");
+  });
+
+  app.onError((error, c) => {
+    if (error instanceof Problem) return c.json(problemView(error), error.status);
+    if (error instanceof GitHubError) {
+      const problem =
+        error.status === 401
+          ? new Problem(401, "GitHub no longer takes your sign-in.", "sign_in")
+          : error.status === 404
+            ? new Problem(404, "GitHub can't find that, or your sign-in can't see it.")
+            : new Problem(422, `GitHub says: ${error.message}`);
+      return c.json(problemView(problem), problem.status);
+    }
+    // Never 502 or 504, because Cloudflare replaces those with a page of its own.
+    if (error instanceof GitHubUnclearError) return c.json({ error: error.message }, 500);
+    log(`${c.req.method} ${c.req.path} failed: ${describe(error)}`);
+    return c.json({ error: "Something went wrong in the hub." }, 500);
+  });
+
+  app.get("/healthz", (c) => c.text("ok"));
+
+  // ── Events from claw ────────────────────────────────────────────────────────────────────────
+
+  app.post("/events/github", bodyLimit({ maxSize: MAX_EVENT_BYTES }), async (c) => {
+    const body = Buffer.from(await c.req.arrayBuffer());
+    if (!verifySignature(config.eventSecret, body, c.req.header("x-hub-signature-256"))) {
+      return c.json({ error: "The signature doesn't match EVENT_SECRET." }, 401);
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body.toString("utf8"));
+    } catch {
+      return c.json({ error: "The body isn't JSON." }, 400);
+    }
+    const news = readEvent(config, c.req.header("x-github-event") ?? "", payload);
+    if (!news) return c.json({ change: "ignored" });
+    // Everything is saved before the answer goes out, because claw stops trying once it gets one.
+    let change: string = "thread";
+    if (news.type === "message") {
+      change = store.receive(news.thread, news.message, news.occasion).change;
+    } else if (news.type === "deleted") {
+      change = store.receiveDeletion(news.thread, news.message);
+    } else {
+      store.receiveThread(news.thread);
+    }
+    if (change !== "duplicate" && change !== "stale") signal.changed();
+    return c.json({ change });
+  });
+
+  // ── Signing in ──────────────────────────────────────────────────────────────────────────────
+
+  async function setSession(c: HubContext, session: Pick<Session, "login" | "token">) {
+    setCookie(c, SESSION_COOKIE, await sealSession(session, config.sessionSecret), {
+      ...cookie,
+      maxAge: SESSION_SECONDS,
+    });
+  }
+
+  const isAllowed = (login: string) => login.toLowerCase() === config.allowedLogin.toLowerCase();
+
+  async function currentSession(c: HubContext): Promise<Session | null> {
+    const value = getCookie(c, SESSION_COOKIE);
+    const session = value ? await openSession(value, config.sessionSecret) : null;
+    return session && isAllowed(session.login) ? session : null;
+  }
+
+  app.get("/auth/login", (c) => {
+    const state = randomBytes(24).toString("base64url");
+    const verifier = randomBytes(48).toString("base64url");
+    const next = Buffer.from(safePath(c.req.query("next"))).toString("base64url");
+    setCookie(c, LOGIN_COOKIE, `${state}.${verifier}.${next}`, { ...cookie, maxAge: 600 });
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    return c.redirect(github.authorizeUrl({ state, challenge, redirectUri }));
+  });
+
+  app.get("/auth/callback", async (c) => {
+    const [state, verifier, next] = (getCookie(c, LOGIN_COOKIE) ?? "").split(".");
+    deleteCookie(c, LOGIN_COOKIE, cookie);
+    const code = c.req.query("code");
+    if (!code || !state || !verifier || c.req.query("state") !== state) {
+      return c.redirect("/?sign_in=expired");
+    }
+    let session: Pick<Session, "login" | "token">;
+    try {
+      const token = await github.exchangeCode({ code, verifier, redirectUri });
+      session = { token, login: await github.login(token) };
+    } catch (error) {
+      log(`Sign-in failed: ${describe(error)}`);
+      return c.redirect("/?sign_in=failed");
+    }
+    if (!isAllowed(session.login)) {
+      log(`Refused a sign-in by @${session.login}`);
+      return c.redirect("/?sign_in=refused");
+    }
+    await setSession(c, session);
+    return c.redirect(safePath(Buffer.from(next ?? "", "base64url").toString("utf8")));
+  });
+
+  // ── The page's API ──────────────────────────────────────────────────────────────────────────
+
+  const api = new Hono<Env>();
+
+  api.use(bodyLimit({ maxSize: MAX_API_BYTES }), async (c, next) => {
+    c.header("cache-control", "no-store");
+    // Another site can make a browser send a form here, but not this header.
+    if (c.req.method !== "GET" && c.req.header("x-hub") !== "1") {
+      throw new Problem(403, "That request didn't come from the hub's page.");
+    }
+    const session = await currentSession(c);
+    if (!session) throw new Problem(401, "Sign in to use the hub.", "sign_in");
+    c.set("session", session);
+    await next();
+  });
+
+  const read = async (c: HubContext): Promise<Json> => {
+    const body: unknown = await c.req.json().catch(() => null);
+    if (!isObject(body)) throw new Problem(400, "The body isn't JSON.");
+    return body;
+  };
+  const channelId = (c: HubContext): string => {
+    const id = c.req.param("id") ?? "";
+    if (!store.target(id)) throw new Problem(404, "That channel is gone.");
+    return id;
+  };
+  const view = (id: string) => {
+    const channel = store.channel(id);
+    if (!channel) throw new Problem(404, "That channel is gone.");
+    return channel;
+  };
+  const nameFrom = (value: unknown, fallback: string): string => {
+    const name = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+    return shorten(name || fallback, 80);
+  };
+
+  api.get("/me", async (c) => {
+    const session = c.get("session");
+    if (Date.now() - session.issuedAt > SESSION_RENEW_MS) await setSession(c, session);
+    const { sockudo } = config;
+    return c.json({
+      login: session.login,
+      sockudo: sockudo && { key: sockudo.key, url: sockudo.url, channel: PAGE_CHANNEL },
+    } satisfies MeView);
+  });
+
+  api.post("/sign-out", (c) => {
+    deleteCookie(c, SESSION_COOKIE, cookie);
+    return c.json({});
+  });
+
+  api.post("/sockudo/auth", async (c) => {
+    const { socketId, channel } = await read(c);
+    if (!config.sockudo || channel !== PAGE_CHANNEL) throw new Problem(403, "Not that channel.");
+    if (typeof socketId !== "string" || !/^[\w.-]{1,100}$/.test(socketId)) {
+      throw new Problem(400, "That isn't a socket ID.");
+    }
+    return c.json({ auth: signSubscription(config.sockudo, socketId, channel) });
+  });
+
+  api.get("/state", (c) => c.json(store.state()));
+
+  /** Asked for when the page opens. It answers at once, and news shows up as it comes in. */
+  api.post("/catch-up", async (c) => {
+    const { token } = c.get("session");
+    courier.postWaiting(token);
+    await courier.catchUp(token, CATCH_UP_AGE_MS);
+    return c.json({});
+  });
+
+  api.post("/channels", async (c) => {
+    const body = await read(c);
+    const ref = parseThreadRef(typeof body["link"] === "string" ? body["link"] : "");
+    if (!ref) throw new Problem(400, "Paste a link to a GitHub issue or pull request.");
+    const existing = store.findChannel(ref.repo, ref.number);
+    if (existing) return c.json({ id: existing, created: false });
+
+    // Reading all of it first means that a wrong link leaves no empty channel behind.
+    const { token } = c.get("session");
+    const { thread } = await github.fetchThread(token, ref.repo, ref.number, Date.now());
+    const name = nameFrom(body["name"], thread.title || `${thread.repo}#${thread.number}`);
+    const channel = store.createChannel(thread, name);
+    try {
+      await courier.sync(channel.id, token, true);
+      store.markAllRead(channel.id);
+    } catch (error) {
+      if (channel.created) store.removeChannel(channel.id);
+      throw error;
+    }
+    signal.changed();
+    return c.json(channel, channel.created ? 201 : 200);
+  });
+
+  api.get("/channels/:id", (c) => c.json(view(channelId(c))));
+
+  api.patch("/channels/:id", async (c) => {
+    const id = channelId(c);
+    const body = await read(c);
+    if (body["name"] !== undefined) {
+      const name = nameFrom(body["name"], "");
+      if (name === "") throw new Problem(400, "A channel needs a name.");
+      store.rename(id, name);
+    }
+    if (body["status"] === "open" || body["status"] === "done") store.setStatus(id, body["status"]);
+    signal.changed();
+    return c.json(view(id));
+  });
+
+  api.delete("/channels/:id", (c) => {
+    store.removeChannel(channelId(c));
+    signal.changed();
+    return c.json({});
+  });
+
+  api.post("/channels/:id/read", async (c) => {
+    const id = channelId(c);
+    const upTo = (await read(c))["upTo"];
+    if (typeof upTo !== "number" || !Number.isSafeInteger(upTo)) {
+      throw new Problem(400, "upTo must be a message's number.");
+    }
+    if (store.markRead(id, upTo)) signal.changed();
+    return c.json({});
+  });
+
+  api.post("/channels/:id/sync", async (c) => {
+    const id = channelId(c);
+    await courier.sync(id, c.get("session").token, c.req.query("whole") === "1");
+    return c.json(view(id));
+  });
+
+  /** Saves the message, answers, and posts it to GitHub after that. */
+  api.post("/channels/:id/messages", async (c) => {
+    const channel = channelId(c);
+    const { id, body } = await read(c);
+    if (typeof id !== "string" || !/^[\w-]{8,64}$/.test(id)) {
+      throw new Problem(400, "The message needs an ID.");
+    }
+    if (typeof body !== "string" || body.trim() === "") {
+      throw new Problem(400, "Write something first.");
+    }
+    if (body.length > MAX_COMMENT_LENGTH) {
+      throw new Problem(400, "GitHub takes 65,536 characters at most.");
+    }
+    if (store.enqueue(channel, id, body.trimEnd()) === "conflict") {
+      throw new Problem(409, "That ID belongs to another message.");
+    }
+    signal.changed();
+    void courier.post(id, c.get("session").token);
+    return c.json(view(channel), 202);
+  });
+
+  api.post("/outbox/:id/retry", (c) => {
+    const row = store.outboxRow(c.req.param("id"));
+    if (!row) throw new Problem(404, "That message is gone.");
+    void courier.retry(row.id, c.get("session").token);
+    return c.json({}, 202);
+  });
+
+  api.delete("/outbox/:id", (c) => {
+    if (!store.discard(c.req.param("id"))) {
+      throw new Problem(409, "That message is on its way, or already sent.");
+    }
+    signal.changed();
+    return c.json({});
+  });
+
+  api.all("/*", () => {
+    throw new Problem(404, "The hub has no such address.");
+  });
+
+  app.route("/api", api);
+  if (deps.page) app.use(deps.page);
+  return app;
+}
+
+function problemView(problem: Problem): ErrorView {
+  return problem.code ? { error: problem.message, code: problem.code } : { error: problem.message };
+}
