@@ -315,7 +315,7 @@ test("choose an agent, connect Claude, and see the agent wake up", async ({
   await expect(page.getByRole("button", { name: "claw-12: in the cloud" })).toBeVisible();
   await box(page).fill("Newest first, please");
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.getByRole("button", { name: /waiting to be woken/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /no box wakes cloud sessions yet/ })).toBeVisible();
   await snap("14-agent-called");
   expect(await world.tool("read", { agent: "claw-12" })).toContain("Newest first, please");
   // Only the signal can bring this in time.
