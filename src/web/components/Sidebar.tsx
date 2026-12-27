@@ -104,6 +104,9 @@ function ChannelRow({ channel }: { channel: ChannelSummary }) {
   const unsaved = useStore($unsaved).some((message) => message.channelId === channel.id);
   const silent = channel.turn === "agent" ? silence(channel.lastActivityAt, now) : null;
   const unsent = channel.unsent > 0 || unsaved;
+  const failed = useStore($state)?.agents.some(
+    (agent) => agent.name === channel.agent && agent.wake?.state === "failed",
+  );
   return (
     <PageLink to={`/c/${channel.id}`} className={`row ${channel.unread > 0 ? "unread" : ""}`}>
       <span className="row-top">
@@ -118,6 +121,8 @@ function ChannelRow({ channel }: { channel: ChannelSummary }) {
       </span>
       {unsent ? (
         <span className="row-note">A message hasn't been sent</span>
+      ) : failed && channel.turn === "agent" ? (
+        <span className="row-note">{channel.agent} couldn't be woken</span>
       ) : silent ? (
         <span className="row-note">Silent for {silent}</span>
       ) : (
@@ -157,6 +162,9 @@ function Footer({ me }: { me: MeView }) {
       <span className="live" data-state={!reachable ? "down" : live} role="status">
         {text}
       </span>
+      <PageLink to="/connections" className="plain">
+        Connections
+      </PageLink>
       <button type="button" className="plain" onClick={() => void signOut()}>
         Sign out {me.login}
       </button>

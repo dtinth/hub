@@ -5,7 +5,7 @@
  * only make the next question come sooner, so nothing depends on them.
  */
 import { atom } from "nanostores";
-import type { ChannelView, MeView, StateView } from "../shared/types.ts";
+import type { ChannelView, KeyView, MeView, NewKeyView, StateView } from "../shared/types.ts";
 import { ApiError, call, UnreachableError } from "./api.ts";
 import { type Live, startLive } from "./live.ts";
 import { $route, openPath } from "./route.ts";
@@ -20,6 +20,8 @@ const CHECK_UNREACHABLE_MS = 5000;
 export const $me = atom<MeView | "unknown" | "signed_out">("unknown");
 export const $state = atom<StateView | null>(null);
 export const $channel = atom<ChannelView | null>(null);
+/** Loaded while the connections are on screen. */
+export const $keys = atom<KeyView[] | null>(null);
 /** Set when the open channel can't be shown. */
 export const $channelProblem = atom<string | null>(null);
 export const $reachable = atom(true);
@@ -146,6 +148,7 @@ async function checkOnce(): Promise<void> {
     const [state] = await Promise.all([
       call<StateView>("GET", "/state"),
       route.screen === "channel" ? loadChannel(route.id) : null,
+      route.screen === "connections" ? loadKeys() : null,
     ]);
     $state.set(state);
     $reachable.set(true);
@@ -155,6 +158,10 @@ async function checkOnce(): Promise<void> {
     return;
   }
   if ($unsaved.get().some((message) => message.error === null)) await flushUnsaved();
+}
+
+async function loadKeys(): Promise<void> {
+  $keys.set(await call<KeyView[]>("GET", "/keys"));
 }
 
 async function loadChannel(id: string): Promise<void> {
@@ -267,15 +274,36 @@ export async function createChannel(link: string, name: string): Promise<void> {
 
 export async function changeChannel(
   id: string,
-  change: { name?: string; status?: "open" | "done" },
+  change: { name?: string; status?: "open" | "done"; agent?: string | null },
 ): Promise<void> {
   showChannel(await act<ChannelView>("PATCH", `/channels/${id}`, change));
-  void check();
+  await check();
 }
 
 export async function removeChannel(id: string): Promise<void> {
   await act("DELETE", `/channels/${id}`);
   openPath("/", true);
+}
+
+export async function wakeAgent(name: string): Promise<void> {
+  await act("POST", `/agents/${name}/wake`);
+  await check();
+}
+
+export async function unpairAgent(name: string): Promise<void> {
+  await act("DELETE", `/agents/${name}/session`);
+  await check();
+}
+
+export async function createKey(name: string): Promise<NewKeyView> {
+  const made = await act<NewKeyView>("POST", "/keys", { name });
+  await check();
+  return made;
+}
+
+export async function removeKey(id: number): Promise<void> {
+  await act("DELETE", `/keys/${id}`);
+  await check();
 }
 
 export async function markRead(id: string, upTo: number): Promise<void> {

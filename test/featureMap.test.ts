@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { expect, test } from "vite-plus/test";
-import { OUTBOX_MOVES, OUTBOX_STATES, statesBefore } from "../src/shared/outbox.ts";
+import { describe, expect, test } from "vite-plus/test";
+import { OUTBOX_MOVES, statesBefore } from "../src/shared/outbox.ts";
+import { WAKE_MOVES } from "../src/shared/wake.ts";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const titlesIn = (folder: string) =>
@@ -29,11 +30,19 @@ test("every feature on the map has a test", () => {
   expect(rows.filter((row) => !/"[^"]+"\s*$/.test(row))).toEqual([]);
 });
 
-test("the drawing of the outbox is the code's own table", () => {
-  const drawn = [...read("docs/states.md").matchAll(/^ {2}(\w+) --> (\w+)$/gm)].map(
-    ([, from, to]) => `${from} ${to}`,
+describe("the drawings are the code's own tables", () => {
+  const drawings = [...read("docs/states.md").matchAll(/```mermaid\n([\s\S]*?)```/g)].map((match) =>
+    [...match[1]!.matchAll(/^ {2}(\w+) --> (\w+)$/gm)].map(([, from, to]) => `${from} ${to}`),
   );
-  const real = OUTBOX_STATES.flatMap((from) => OUTBOX_MOVES[from].map((to) => `${from} ${to}`));
-  expect(drawn.toSorted()).toEqual(real.toSorted());
-  expect(statesBefore("queued")).toEqual(["unsure", "failed"]);
+  const real = (moves: Record<string, readonly string[]>) =>
+    Object.entries(moves).flatMap(([from, next]) => next.map((to) => `${from} ${to}`));
+
+  test("the drawing of the outbox is the code's own table", () => {
+    expect(drawings[0]!.toSorted()).toEqual(real(OUTBOX_MOVES).toSorted());
+    expect(statesBefore("queued")).toEqual(["unsure", "failed"]);
+  });
+
+  test("the drawing of a wake-up is the code's own table", () => {
+    expect(drawings[1]!.toSorted()).toEqual(real(WAKE_MOVES).toSorted());
+  });
 });

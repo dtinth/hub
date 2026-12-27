@@ -1,9 +1,10 @@
 /**
- * The hub's HTTP side, with three doors:
+ * The hub's HTTP side, with four doors:
  *
  * - `/events/github` takes the events that claw forwards, signed the way GitHub signs its own.
  * - `/auth` signs in the one person who may use the hub.
  * - `/api` serves the page, for that person only.
+ * - `/mcp` serves that person's agents, through the connector in Claude, with a key.
  *
  * Every other address gets the page.
  */
@@ -11,11 +12,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { isAgentName } from "../shared/agents.ts";
 import { parseThreadRef, shorten } from "../shared/text.ts";
-import type { ErrorView, MeView } from "../shared/types.ts";
+import type { ErrorView, MeView, NewKeyView } from "../shared/types.ts";
 import type { Config } from "./config.ts";
 import { type Courier, describe } from "./courier.ts";
 import { type GitHubApi, GitHubError, GitHubUnclearError, readEvent } from "./github.ts";
+import { bearer, showOnce } from "./keys.ts";
+import { answerMcp } from "./mcp.ts";
 import {
   openSession,
   sealSession,
@@ -131,6 +135,23 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (change !== "duplicate" && change !== "stale") signal.changed();
     return c.json({ change });
   });
+
+  // ── Agents, through the connector in Claude ─────────────────────────────────────────────────
+
+  app.post("/mcp", bodyLimit({ maxSize: MAX_API_BYTES }), async (c) => {
+    // No page may call this, not even with a key that somebody typed into it.
+    if (c.req.header("origin") !== undefined) return c.json({ error: "Not from a page." }, 403);
+    const key = bearer(c.req.header("authorization"));
+    if (!key || !store.doorbell.openKey("connector", key)) {
+      return c.json({ error: "The hub doesn't know this key." }, 401, {
+        "www-authenticate": 'Bearer realm="hub"',
+      });
+    }
+    const message: unknown = await c.req.json().catch(() => null);
+    const { status, body } = answerMcp({ store, onChange: () => signal.changed() }, message);
+    return body === null ? c.body(null, status) : c.json(body, status);
+  });
+  app.all("/mcp", (c) => c.json({ error: "Only POST works here." }, 405, { allow: "POST" }));
 
   // ── Signing in ──────────────────────────────────────────────────────────────────────────────
 
@@ -284,6 +305,16 @@ export function createApp(deps: AppDeps): Hono<Env> {
       if (name === "") throw new Problem(400, "A channel needs a name.");
       store.rename(id, name);
     }
+    const agent = body["agent"];
+    if (agent !== undefined) {
+      if (agent !== null && !(typeof agent === "string" && isAgentName(agent))) {
+        throw new Problem(
+          400,
+          "An agent's name has small letters, digits and hyphens, 40 at most.",
+        );
+      }
+      store.setAgent(id, agent);
+    }
     if (body["status"] === "open" || body["status"] === "done") store.setStatus(id, body["status"]);
     signal.changed();
     return c.json(view(id));
@@ -342,6 +373,42 @@ export function createApp(deps: AppDeps): Hono<Env> {
   api.delete("/outbox/:id", (c) => {
     if (!store.discard(c.req.param("id"))) {
       throw new Problem(409, "That message is on its way, or already sent.");
+    }
+    signal.changed();
+    return c.json({});
+  });
+
+  /** Calls an agent again, for when the last call seems to have led nowhere. */
+  api.post("/agents/:name/wake", (c) => {
+    const agent = store.doorbell.find(c.req.param("name"));
+    if (agent === null) throw new Problem(404, "The hub doesn't know that agent.");
+    store.doorbell.ringAgent(agent);
+    signal.changed();
+    return c.json({}, 202);
+  });
+
+  /** Ends a pairing. Nothing else does, apart from another session that takes the name. */
+  api.delete("/agents/:name/session", (c) => {
+    if (!store.doorbell.unpair(c.req.param("name"))) {
+      throw new Problem(404, "No session is paired under that name.");
+    }
+    signal.changed();
+    return c.json({});
+  });
+
+  api.get("/keys", (c) => c.json(store.doorbell.keys()));
+
+  api.post("/keys", async (c) => {
+    const name = nameFrom((await read(c))["name"], "Claude");
+    const made = store.doorbell.createKey("connector", name);
+    if (!made) throw new Problem(409, `There is a key named ${name} already.`);
+    signal.changed();
+    return c.json({ id: made.id, key: showOnce(made.key) } satisfies NewKeyView, 201);
+  });
+
+  api.delete("/keys/:id", (c) => {
+    if (!store.doorbell.removeKey(Number(c.req.param("id")))) {
+      throw new Problem(404, "That key is gone already.");
     }
     signal.changed();
     return c.json({});

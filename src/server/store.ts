@@ -19,7 +19,9 @@ import type {
   ThreadView,
   Turn,
 } from "../shared/types.ts";
+import type { Place } from "../shared/agents.ts";
 import { type Db, transaction } from "./db.ts";
+import { Doorbell, type Paired } from "./doorbell.ts";
 import { oneOf } from "./unknown.ts";
 
 export interface ThreadInfo {
@@ -81,6 +83,30 @@ export interface ChannelTarget {
   readUpTo: number;
 }
 
+/** One line of a conversation, as an agent gets to see it. */
+export interface AgentLine {
+  author: string;
+  fromMe: boolean;
+  body: string;
+  at: number;
+  /** From this person, and either never shown to the agent or not answered since. */
+  isNew: boolean;
+}
+
+/** A channel, as its agent gets to see it: this person's words and the agents', and nobody else's. */
+export interface AgentChannel {
+  id: string;
+  repo: string;
+  number: number;
+  url: string;
+  done: boolean;
+  lines: AgentLine[];
+  /** How many earlier lines were left out. */
+  earlier: number;
+  /** How many comments were left out because others wrote them, or may have changed them. */
+  hidden: number;
+}
+
 /** Who writes a message through the hub. */
 export interface Sender {
   kind: "me" | "agent";
@@ -97,6 +123,8 @@ const mayBecome = (next: OutboxState) => `state IN ${inList(statesBefore(next))}
 const CLOCK_SLACK_MS = 2 * 60_000;
 const MESSAGES_SHOWN = 300;
 const OTHER_SHOWN = 50;
+/** What an agent gets to see from before the news, to know what it is about. */
+const CONTEXT_LINES = 6;
 const OTHER_KEPT_MS = 30 * 24 * 60 * 60_000;
 const SENT_KEPT_MS = 30 * 24 * 60 * 60_000;
 
@@ -106,6 +134,7 @@ const time = (value: unknown) => (value === null || value === undefined ? null :
 const wholeSecond = (ms: number) => Math.floor(ms / 1000) * 1000;
 
 export class Store {
+  readonly doorbell: Doorbell;
   readonly #db: Db;
   readonly #me: string;
   readonly #now: () => number;
@@ -114,6 +143,7 @@ export class Store {
     this.#db = db;
     this.#me = options.me;
     this.#now = options.now ?? Date.now;
+    this.doorbell = new Doorbell(db, this.#now);
   }
 
   // ── What arrives ────────────────────────────────────────────────────────────────────────────
@@ -129,16 +159,44 @@ export class Store {
       const known = this.#db
         .prepare("SELECT * FROM messages WHERE thread_id = ? AND external_id = ?")
         .get(threadId, message.externalId);
-      return known
+      const received = known
         ? this.#receiveKnown(channel, known, message, occasion)
-        : this.#receiveNew(channel, threadId, message);
+        : this.#receiveNew(channel, threadId, message, occasion);
+      if (received.callsAgent) this.doorbell.ring(String(channel["id"]));
+      return received;
     });
   }
 
-  #receiveNew(channel: Row, threadId: number, message: IncomingMessage): Received {
+  #receiveNew(
+    channel: Row,
+    threadId: number,
+    message: IncomingMessage,
+    occasion: Occasion,
+  ): Received {
     const waiting = this.#findUnconfirmed(channel, message);
     this.#insertMessage(threadId, message);
     this.#noteActivity(threadId, message);
+    // The first event to arrive can be somebody else's edit. Then the words are theirs.
+    const foreign = foreignEditor(message, occasion);
+    if (foreign !== null) {
+      this.#db
+        .prepare(
+          "UPDATE messages SET edited = 1, edited_by = ? WHERE thread_id = ? AND external_id = ?",
+        )
+        .run(foreign, threadId, message.externalId);
+      return { change: "new", callsAgent: false };
+    }
+    // GitHub's answer to a fetch doesn't say who edited a comment. An issue's own time changes with
+    // every comment, so for its text there is no telling.
+    if (
+      occasion.type === "fetched" &&
+      message.externalId !== "body" &&
+      message.updatedAt > message.createdAt
+    ) {
+      this.#db
+        .prepare("UPDATE messages SET editor_known = 0 WHERE thread_id = ? AND external_id = ?")
+        .run(threadId, message.externalId);
+    }
     if (waiting) {
       // The turn moved when the message was saved, so this copy changes nothing.
       this.#markSent(waiting, message);
@@ -155,34 +213,42 @@ export class Store {
     if (Number(known["deleted"]) === 1) return nothing("stale");
     const knownAt = Number(known["updated_at"]);
     if (message.updatedAt < knownAt) return nothing("stale");
+    const foreign = foreignEditor(message, occasion);
     if (sameText(String(known["body"]), message.body)) {
+      // A fetch can find a change before the event that says who made it.
+      const settles = occasion.type === "edited" && Number(known["editor_known"]) === 0;
       this.#db
-        .prepare("UPDATE messages SET updated_at = ? WHERE id = ?")
-        .run(message.updatedAt, Number(known["id"]));
-      return nothing("duplicate");
+        .prepare(
+          `UPDATE messages SET updated_at = ?1, editor_known = MAX(editor_known, ?2),
+             edited_by = CASE ?2 WHEN 1 THEN ?3 ELSE edited_by END WHERE id = ?4`,
+        )
+        .run(message.updatedAt, settles ? 1 : 0, foreign, Number(known["id"]));
+      if (!settles) return nothing("duplicate");
+      const calls = message.authorKind === "me" && foreign === null;
+      return {
+        change: "updated",
+        callsAgent:
+          calls && this.#moveTurn(String(channel["id"]), message, message.updatedAt, false),
+      };
     }
     // An edit within the second of the comment itself carries the same time as the first version.
     if (occasion.type === "created") return nothing("stale");
 
-    const editor = occasion.type === "edited" ? occasion.editor : null;
-    const byAuthor =
-      editor !== null && editor.login.toLowerCase() === message.author.toLowerCase()
-        ? editor.kind === message.authorKind
-        : false;
     this.#db
       .prepare(
-        "UPDATE messages SET body = ?, updated_at = ?, edited = 1, edited_by = ? WHERE id = ?",
+        "UPDATE messages SET body = ?, updated_at = ?, edited = 1, edited_by = ?, agent_saw = 0, editor_known = ? WHERE id = ?",
       )
       .run(
         message.body,
         message.updatedAt,
-        editor !== null && !byAuthor ? editor.login : null,
+        foreign,
+        occasion.type === "edited" ? 1 : 0,
         Number(known["id"]),
       );
     // Anyone with write access can change this person's comment, so only their own edit counts.
     const counts =
       message.authorKind === "me"
-        ? byAuthor
+        ? occasion.type === "edited" && foreign === null
         : message.authorKind === "agent" &&
           mentions(message.body, this.#me) &&
           !mentions(String(known["body"]), this.#me);
@@ -356,7 +422,8 @@ export class Store {
            VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
         )
         .run(id, channelId, sender.kind, sender.name, body, now);
-      this.#moveTurn(channelId, { authorKind: sender.kind, body }, wholeSecond(now), true);
+      const message = { authorKind: sender.kind, body };
+      if (this.#moveTurn(channelId, message, wholeSecond(now), true)) this.doorbell.ring(channelId);
       return "saved";
     });
   }
@@ -430,6 +497,7 @@ export class Store {
 
   /** After a restart, nobody is waiting for GitHub's answer any more. */
   recoverAfterRestart(): void {
+    this.doorbell.tidy();
     this.#db
       .prepare("UPDATE outbox SET state = 'unsure', error = ? WHERE state = 'sending'")
       .run("The hub restarted before GitHub answered.");
@@ -492,6 +560,14 @@ export class Store {
     this.#db
       .prepare("UPDATE outbox SET state = 'sent', error = NULL, external_id = ? WHERE id = ?")
       .run(message.externalId, String(row["id"]));
+    // An agent that read it while it was on its way has seen it.
+    this.#db
+      .prepare(
+        `UPDATE messages SET agent_saw = 1 WHERE external_id = ?
+           AND thread_id = (SELECT thread_id FROM channels WHERE id = ?)
+           AND (SELECT agent_saw FROM outbox WHERE id = ?) = 1`,
+      )
+      .run(message.externalId, String(row["channel_id"]), String(row["id"]));
     // The turn was stamped with the hub's clock. GitHub's is the one that the next event uses.
     this.#db
       .prepare("UPDATE channels SET turn_at = ? WHERE id = ? AND turn_at = ?")
@@ -538,6 +614,128 @@ export class Store {
         )
         .run(wholeSecond(this.#now()), id);
     }
+  }
+
+  /**
+   * Says which agent a channel wakes, by name, or that it wakes none. An agent that comes to a
+   * channel where this person had the last word is called for what is waiting there.
+   */
+  setAgent(id: string, name: string | null): void {
+    transaction(this.#db, () => {
+      const agentId = name === null ? null : this.doorbell.ensure(name);
+      const before = this.#db
+        .prepare("SELECT agent_id, status, thread_id FROM channels WHERE id = ?")
+        .get(id);
+      if (!before || before["agent_id"] === agentId) return;
+      this.#db.prepare("UPDATE channels SET agent_id = ? WHERE id = ?").run(agentId, id);
+      // For a new agent, only what no agent has answered yet is news.
+      this.#markSeen(id);
+      if (agentId === null || before["status"] === "done") return;
+      const last = this.#db
+        .prepare(
+          `SELECT kind FROM (
+             SELECT author_kind AS kind, created_at FROM messages
+               WHERE thread_id = ? AND deleted = 0 AND body <> '' AND author_kind <> 'other'
+             UNION ALL
+             SELECT sender_kind, created_at FROM outbox WHERE channel_id = ? AND state <> 'sent'
+           ) ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(Number(before["thread_id"]), id);
+      if (last?.["kind"] === "me") this.doorbell.ringAgent(agentId);
+    });
+  }
+
+  pairAgent(name: string, place: Place, sessionId: string): Paired {
+    return transaction(this.#db, () => this.doorbell.pair(name, place, sessionId));
+  }
+
+  /**
+   * What an agent finds when it reads its channels, or one of them. Reading answers the call that
+   * brought it here. Null when no session has paired under this name.
+   */
+  readAsAgent(name: string, channelId?: string): AgentChannel[] | null {
+    return transaction(this.#db, () => {
+      const agent = this.#db
+        .prepare("SELECT id FROM agents WHERE name = ? AND place IS NOT NULL")
+        .get(name);
+      if (!agent) return null;
+      const agentId = Number(agent["id"]);
+      const channels = this.#db
+        .prepare(
+          `SELECT c.id, c.status, t.id AS thread_id, t.repo, t.number, t.url
+           FROM channels c JOIN threads t ON t.id = c.thread_id
+           WHERE c.agent_id = ? AND (? IS NULL OR c.id = ?) ORDER BY c.turn_at DESC, c.id`,
+        )
+        .all(agentId, channelId ?? null, channelId ?? null)
+        .map((row) => this.#asAgentSees(row));
+      // A look at one channel leaves the call standing if another one has news too.
+      if (channelId === undefined) this.doorbell.noteRead(agentId);
+      return channels;
+    });
+  }
+
+  #markSeen(channelId: string): void {
+    this.#db
+      .prepare(
+        "UPDATE messages SET agent_saw = 1 WHERE agent_saw = 0 AND thread_id = (SELECT thread_id FROM channels WHERE id = ?)",
+      )
+      .run(channelId);
+    this.#db
+      .prepare("UPDATE outbox SET agent_saw = 1 WHERE agent_saw = 0 AND channel_id = ?")
+      .run(channelId);
+  }
+
+  #asAgentSees(channel: Row): AgentChannel {
+    const id = String(channel["id"]);
+    const rows = this.#db
+      .prepare(
+        `SELECT author, author_kind AS kind, body, created_at, edited_by, editor_known, agent_saw,
+           CASE edited WHEN 1 THEN updated_at ELSE created_at END AS changed_at
+         FROM messages WHERE thread_id = ? AND deleted = 0 AND body <> '' ORDER BY created_at, id`,
+      )
+      .all(Number(channel["thread_id"]));
+    // The agent is called before GitHub has the comment, so what is still on its way counts too.
+    const onTheWay = this.#db
+      .prepare(
+        `SELECT sender AS author, sender_kind AS kind, body, created_at, created_at AS changed_at,
+           agent_saw
+         FROM outbox WHERE channel_id = ? AND state <> 'sent' ORDER BY created_at, rowid`,
+      )
+      .all(id);
+    // Words that somebody else put into this person's mouth would read as theirs.
+    const trusted = rows.filter(
+      (row) =>
+        row["kind"] === "agent" ||
+        (row["kind"] === "me" && row["edited_by"] === null && Number(row["editor_known"]) === 1),
+    );
+    const shown = [...trusted, ...onTheWay];
+    const lastWord = shown
+      .filter((row) => row["kind"] === "agent")
+      .reduce((latest, row) => Math.max(latest, Number(row["created_at"])), 0);
+    const lines = shown.map((row): AgentLine => {
+      const fromMe = row["kind"] === "me";
+      const unanswered = Number(row["changed_at"]) > lastWord;
+      return {
+        author: String(row["author"]),
+        fromMe,
+        body: String(row["body"]),
+        at: Number(row["created_at"]),
+        isNew: fromMe && (Number(row["agent_saw"]) === 0 || unanswered),
+      };
+    });
+    this.#markSeen(id);
+    const firstNew = lines.findIndex((line) => line.isNew);
+    const start = Math.max(0, (firstNew === -1 ? lines.length : firstNew) - CONTEXT_LINES);
+    return {
+      id,
+      repo: String(channel["repo"]),
+      number: Number(channel["number"]),
+      url: String(channel["url"]),
+      done: channel["status"] === "done",
+      lines: lines.slice(start),
+      earlier: start,
+      hidden: rows.length - trusted.length,
+    };
   }
 
   /** Removes the channel and the hub's copy of its messages. GitHub keeps the conversation. */
@@ -613,6 +811,7 @@ export class Store {
       .all(OTHER_SHOWN);
     return {
       channels: this.#summaries(),
+      agents: this.doorbell.agents(),
       other: other.map((row): OtherThread => ({
         ...toThreadView(row),
         lastActivityAt: Number(row["last_activity_at"]),
@@ -650,6 +849,7 @@ export class Store {
     return this.#db
       .prepare(
         `SELECT t.*, c.id AS channel_id, c.name, c.status, c.turn, c.turn_at,
+           (SELECT a.name FROM agents a WHERE a.id = c.agent_id) AS agent,
            (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id AND m.id > c.read_upto
               AND m.deleted = 0 AND m.author_kind <> 'me') AS unread,
            (SELECT COUNT(*) FROM outbox o WHERE o.channel_id = c.id AND o.state <> 'sent') AS unsent
@@ -665,6 +865,7 @@ export class Store {
         turn: row["turn"] === null ? null : oneOf(row["turn"], ["agent", "me"]),
         unread: Number(row["unread"]),
         unsent: Number(row["unsent"]),
+        agent: text(row["agent"]),
         lastActivityAt:
           Math.max(time(row["last_activity_at"]) ?? 0, time(row["turn_at"]) ?? 0) || null,
         lastAuthor: text(row["last_author"]),
@@ -672,6 +873,14 @@ export class Store {
         thread: toThreadView(row),
       }));
   }
+}
+
+/** Who changed a message, if that wasn't its own author. */
+function foreignEditor(message: IncomingMessage, occasion: Occasion): string | null {
+  if (occasion.type !== "edited") return null;
+  const { login, kind } = occasion.editor;
+  const own = login.toLowerCase() === message.author.toLowerCase() && kind === message.authorKind;
+  return own ? null : login;
 }
 
 function toTarget(row: Row): ChannelTarget {

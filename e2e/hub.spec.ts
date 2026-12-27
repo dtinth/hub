@@ -270,6 +270,60 @@ test("an address copied from GitHub opens its channel, and settings work", async
   await expect(page).toHaveURL(`${world.url}/`);
 });
 
+test("choose an agent, connect Claude, and see the agent wake up", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await page.getByRole("button", { name: "Choose an agent" }).click();
+  const dialog = page.getByRole("dialog", { name: "Agent" });
+  await expect(dialog.getByLabel("Its name")).toHaveValue("claw-12");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByText(/^Pair with my hub as claw-12/)).toBeVisible();
+  await snap("12-choose-agent");
+
+  await dialog.getByRole("link", { name: "Connections" }).click();
+  await page.getByRole("button", { name: "Make a key" }).click();
+  const key = await page.getByText(/^hub_/).textContent();
+  world.keys.push(key ?? "");
+  await expect(page.getByText(`${world.url}/mcp`)).toBeVisible();
+  // The key itself changes with every run, and pictures end up in public.
+  await page.evaluate(() => {
+    for (const code of document.querySelectorAll("code")) {
+      if (code.textContent?.startsWith("hub_")) code.textContent = `hub_${"x".repeat(43)}`;
+    }
+  });
+  await snap("13-connect-claude");
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByText(/^hub_/)).toHaveCount(0);
+
+  const session = "session_01Aa2Bb3Cc4Dd5Ee6Ff7Gg8";
+  await world.tool("pair", { agent: "claw-12", place: "cloud", session });
+  if (isPhone(page)) await page.getByRole("link", { name: "Channels" }).click();
+  await list(page).getByText("claw sidebar").click();
+  await expect(page.getByRole("button", { name: "claw-12: in the cloud" })).toBeVisible();
+  await box(page).fill("Newest first, please");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("button", { name: /waiting to be woken/ })).toBeVisible();
+  await snap("14-agent-called");
+  expect(await world.tool("read", { agent: "claw-12" })).toContain("Newest first, please");
+  // Only the signal can bring this in time.
+  await expect(page.getByRole("button", { name: /looked in just now/ })).toBeVisible({
+    timeout: 10_000,
+  });
+
+  await page.getByRole("button", { name: /^claw-12:/ }).click();
+  await expect(dialog.getByText("This doesn't expire.")).toBeVisible();
+  await snap("15-paired");
+  await dialog.getByRole("button", { name: "Remove pairing" }).click();
+  await dialog.getByRole("button", { name: "Yes, remove it" }).click();
+  await expect(dialog.getByText(/^Pair with my hub as claw-12/)).toBeVisible();
+});
+
 test("a hostile comment can't run anything", async ({ page, world, sample }) => {
   await signIn(page, world);
   const attack = [

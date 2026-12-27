@@ -34,6 +34,8 @@ export class FakeWorld {
   url = "";
   /** Everything the hub has printed. */
   output = "";
+  /** Keys that a test made, which must not turn up anywhere either. */
+  readonly keys: string[] = [];
   #hub: ChildProcess | null = null;
   #gitHubServer: ServerType | null = null;
   #environment: Record<string, string> = {};
@@ -118,7 +120,27 @@ export class FakeWorld {
       EVENT_SECRET,
       GITHUB_CLIENT_SECRET: "github-client-secret",
       SOCKUDO_APP_SECRET: this.sockudo.secret,
+      ...Object.fromEntries(this.keys.map((key, index) => [`key ${index + 1}`, key])),
     }).flatMap(([name, value]) => (text.includes(value) ? [name] : []));
+  }
+
+  /** Uses a tool of the connector, as a session does. */
+  async tool(name: string, args: Record<string, unknown>): Promise<string> {
+    const response = await fetch(`${this.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${this.keys.at(-1) ?? ""}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    const answer = (await response.json()) as { result: { content: { text: string }[] } };
+    return answer.result.content[0]!.text;
   }
 
   /** What claw does with an event, with less patience between tries. */

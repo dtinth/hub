@@ -1,5 +1,6 @@
 import { useStore } from "@nanostores/react";
 import { ChannelPane } from "./components/ChannelPane.tsx";
+import { Connections } from "./components/Connections.tsx";
 import { NewChannel } from "./components/NewChannel.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { SignIn } from "./components/SignIn.tsx";
@@ -28,6 +29,7 @@ export function App() {
       <div className="stage">
         {route.screen === "channel" && <ChannelPane key={route.id} id={route.id} />}
         {route.screen === "thread" && <NewChannel thread={route.ref} />}
+        {route.screen === "connections" && <Connections />}
         {(route.screen === "new" || route.screen === "list") && <NewChannel />}
       </div>
     </main>

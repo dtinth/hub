@@ -29,6 +29,35 @@ stateDiagram-v2
 - **`sent` to `unsure`** corrects a mix-up between two messages with the same text.
 - **A restart** turns `sending` into `unsure`.
 
+## A wake-up call for an agent
+
+`src/shared/wake.ts` holds these steps, and the same test compares them with this drawing.
+
+```mermaid
+stateDiagram-v2
+  waiting --> ringing
+  waiting --> read
+  ringing --> rung
+  ringing --> waiting
+  ringing --> failed
+  ringing --> read
+  rung --> read
+  failed --> read
+```
+
+| State     | What it means                              | What the page shows |
+| --------- | ------------------------------------------ | ------------------- |
+| `waiting` | Nobody has tried to wake the agent yet     | Waiting to be woken |
+| `ringing` | A box has taken the call                   | Waking up           |
+| `rung`    | The session got it, and hasn't read yet    | Woken, and when     |
+| `failed`  | It can't be woken, and the reason is known | Couldn't be woken   |
+| `read`    | The agent has read its channels since      | Looked in, and when |
+
+- **One waiting call per agent.** Another message changes nothing about it, because the call only says "read your channels".
+- **A message while the call is `ringing` or `rung`** makes a new one. The agent may have looked just before the message came.
+- **`ringing` to `waiting`** happens when it may work later, or when the box that took the call never came back.
+- **Reading ends every open call** of that agent, also a failed one.
+
 ## Whose turn it is
 
 ```mermaid

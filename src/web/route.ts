@@ -5,6 +5,7 @@ import { parseThreadRef, type ThreadRef } from "../shared/text.ts";
 export type Route =
   | { screen: "list" }
   | { screen: "new" }
+  | { screen: "connections" }
   | { screen: "channel"; id: string }
   /** An address copied from GitHub or claw with only the host changed. */
   | { screen: "thread"; ref: ThreadRef };
@@ -13,6 +14,7 @@ export function parseRoute(path: string): Route {
   const channel = path.match(/^\/c\/([\w-]+)$/);
   if (channel) return { screen: "channel", id: channel[1]! };
   if (path === "/new") return { screen: "new" };
+  if (path === "/connections") return { screen: "connections" };
   const ref = parseThreadRef(path);
   return ref ? { screen: "thread", ref } : { screen: "list" };
 }

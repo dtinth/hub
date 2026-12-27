@@ -29,9 +29,10 @@ Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/s
 2. **Every feature has a row in `docs/feature-map.md`,** with the tests that prove it. `test/featureMap.test.ts` fails when a named test doesn't exist, or when a browser test has no row.
 3. **Save first, then act.** The store writes a message and its turn in one transaction before anyone posts or answers.
 4. **Nothing is sent twice by itself.** A post without an answer is `unsure`. Only a person sends it again.
-5. **Outbox states change through `src/shared/outbox.ts`.** Add a step there first.
+5. **Outbox states change through `src/shared/outbox.ts`, and wake-ups through `src/shared/wake.ts`.** Add a step there first.
 6. **Secrets are `Secret`.** Pass it on. Lint says which files may open one, and the browser tests look for secrets in the logs and the database.
 7. **Migrations only grow.** Never change an entry in `src/server/db.ts` that has shipped.
 8. **Effects live in `src/web/hooks`.** Components derive what they show.
 9. **Comments say why, never what.** If one explains what the code does, change the code.
-10. **Pull requests carry evidence:** what was run, and pictures when the page changes. CI keeps the pictures of its last run on the `screenshots` branch.
+10. **An agent only gets words that are certainly Thai's or an agent's.** Everything else is counted, never shown. Names and session IDs go through `src/shared/agents.ts`, because they end up in commands.
+11. **Pull requests carry evidence:** what was run, and pictures when the page changes. CI keeps the pictures of its last run on the `screenshots` branch.

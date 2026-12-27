@@ -9,6 +9,7 @@ One calm place to talk with my agents. Each channel is bound to one GitHub issue
 - **Channels:** paste a link to an issue, and its conversation opens here. What I write goes to the issue as me. What an agent writes on the issue shows up here.
 - **Turns:** the list says whose turn it is. When I write, it's the agent's turn. When an agent tags me, it's mine. Nobody else changes it.
 - **Other activity:** issues without a channel stay folded. One tap makes one a channel.
+- **Agents:** each channel can have an agent, by name. My message calls it, and it reads the channel through a connector in Claude. A session pairs with a name once, and stays paired until I remove it.
 - **Live:** the page asks for news every minute, and a signal from [Sockudo](https://sockudo.io/) makes it ask right away.
 
 GitHub keeps the real conversation. If the hub is down, my agents and I go on there.
@@ -77,7 +78,16 @@ claw's GitHub App has to be subscribed to **Issue comment**. With **Issues** and
 
 For a repository where claw isn't installed, the open channel asks GitHub once a minute instead.
 
+### 6. Claude
+
+Open **Connections** on the page and make a key. It shows how to add the hub to Claude as a connector, with the address `https://hub.example.com/mcp` and the key. That works for sessions in the cloud and on your own computers that use the same Claude account.
+
+Then choose an agent for a channel, and paste the line that the page shows into the session.
+
 ## Rules worth knowing
+
+- **Who can call an agent:** only me. What an agent reads leaves out everyone else's comments, and comments of mine that somebody else changed.
+- **A key gets a session into the channels of any agent whose name it gives.** It can read there, and pair. It can't make channels, choose an agent for one, or see a sign-in.
 
 - **Who counts as me:** my account, unless GitHub says that another app posted in my name. Claude's own GitHub connection does that, so its comments count as an agent's.
 - **Edits:** my own edit hands the turn to the agent. Somebody else's edit of my comment doesn't, and it is marked.

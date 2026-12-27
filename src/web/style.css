@@ -422,6 +422,94 @@ section.group > h2,
   }
 }
 
+/* ── Connections ──────────────────────────────────────────────────────────── */
+
+.connections {
+  height: 100%;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+.connections-inner {
+  display: grid;
+  gap: 12px;
+  max-width: 560px;
+  margin: 24px auto 0;
+}
+.connections h1 {
+  font-size: 20px;
+}
+.connections h2 {
+  font-size: 17px;
+}
+.connections section {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+.connections li a {
+  text-decoration: underline;
+}
+.keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.keys li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-weak);
+}
+.keys li > span {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.key-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.key-form label {
+  flex: 1 1 220px;
+}
+.new-key {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-base);
+}
+.new-key > .button {
+  justify-self: start;
+}
+.new-key ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 24px;
+}
+.copy-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-deep);
+}
+.copy-box code {
+  flex: 1;
+  min-width: 0;
+  font: 400 14px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 /* ── Channel ──────────────────────────────────────────────────────────────── */
 
 .channel {
@@ -471,6 +559,16 @@ section.group > h2,
 .turn[data-turn="me"] {
   color: var(--lime);
   font-weight: 700;
+}
+.agent {
+  overflow: hidden;
+  padding: 0;
+  color: var(--fg-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent[data-stuck] {
+  color: var(--pink);
 }
 .channel-top .problem {
   width: 100%;
