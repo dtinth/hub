@@ -1,9 +1,11 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, type Page, test as base } from "@playwright/test";
+import { FakeBox } from "../dev/fakeBox.ts";
 import type { FakeIssue } from "../dev/fakeGitHub.ts";
 import { FakeWorld } from "../dev/fakeWorld.ts";
 
 const BOT = "dtinth-claw[bot]";
+const CLOUD_SESSION = "session_01Aa2Bb3Cc4Dd5Ee6Ff7Gg8";
 type Sample = ReturnType<FakeWorld["sample"]>;
 
 const test = base.extend<{
@@ -53,6 +55,20 @@ const list = (page: Page) => page.getByRole("navigation", { name: "Channels" });
 const box = (page: Page) => page.getByRole("textbox", { name: "Message" });
 const myComments = (issue: FakeIssue) =>
   issue.comments.filter((comment) => comment.login === "dtinth").map((comment) => comment.body);
+
+/** Makes a key on the page, and hides it there, because pictures end up in public. */
+async function makeKey(page: Page, world: FakeWorld, button: string): Promise<string> {
+  await page.getByRole("button", { name: button }).click();
+  const key = (await page.getByText(/^hub_/).textContent()) ?? "";
+  if (button === "Make a key") world.connectorKey = key;
+  world.keys.push(key);
+  await page.evaluate(() => {
+    for (const code of document.querySelectorAll("code")) {
+      if (code.textContent?.startsWith("hub_")) code.textContent = `hub_${"x".repeat(43)}`;
+    }
+  });
+  return key;
+}
 
 async function expectNoSidewaysScroll(page: Page) {
   const wide = await page.evaluate(
@@ -286,23 +302,14 @@ test("choose an agent, connect Claude, and see the agent wake up", async ({
   await snap("12-choose-agent");
 
   await dialog.getByRole("link", { name: "Connections" }).click();
-  await page.getByRole("button", { name: "Make a key" }).click();
-  const key = await page.getByText(/^hub_/).textContent();
-  world.keys.push(key ?? "");
+  await makeKey(page, world, "Make a key");
   await expect(page.getByText(`${world.url}/mcp`)).toBeVisible();
-  // The key itself changes with every run, and pictures end up in public.
-  await page.evaluate(() => {
-    for (const code of document.querySelectorAll("code")) {
-      if (code.textContent?.startsWith("hub_")) code.textContent = `hub_${"x".repeat(43)}`;
-    }
-  });
   await snap("13-connect-claude");
   await expectNoSidewaysScroll(page);
   await page.getByRole("button", { name: "Done" }).click();
   await expect(page.getByText(/^hub_/)).toHaveCount(0);
 
-  const session = "session_01Aa2Bb3Cc4Dd5Ee6Ff7Gg8";
-  await world.tool("pair", { agent: "claw-12", place: "cloud", session });
+  await world.tool("pair", { agent: "claw-12", place: "cloud", session: CLOUD_SESSION });
   if (isPhone(page)) await page.getByRole("link", { name: "Channels" }).click();
   await list(page).getByText("claw sidebar").click();
   await expect(page.getByRole("button", { name: "claw-12: in the cloud" })).toBeVisible();
@@ -322,6 +329,66 @@ test("choose an agent, connect Claude, and see the agent wake up", async ({
   await dialog.getByRole("button", { name: "Remove pairing" }).click();
   await dialog.getByRole("button", { name: "Yes, remove it" }).click();
   await expect(dialog.getByText(/^Pair with my hub as claw-12/)).toBeVisible();
+});
+
+test("a box wakes the agent as soon as I write, and says when it can't", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  const lab = new FakeBox();
+  lab.claude.set({ cloud: { [CLOUD_SESSION]: "open" } });
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+  await page.getByRole("button", { name: "Choose an agent" }).click();
+  const dialog = page.getByRole("dialog", { name: "Agent" });
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await dialog.getByRole("link", { name: "Connections" }).click();
+  await makeKey(page, world, "Make a key");
+  await page.getByRole("button", { name: "Done" }).click();
+  await world.tool("pair", { agent: "claw-12", place: "cloud", session: CLOUD_SESSION });
+
+  const key = await makeKey(page, world, "Add a box");
+  await expect(page.getByText("not set up yet")).toBeVisible();
+  await page.getByRole("heading", { name: "Your boxes" }).scrollIntoViewIfNeeded();
+  await snap("16-add-box");
+  await expectNoSidewaysScroll(page);
+  expect(await lab.setup(world.url, key), lab.output).toBe(0);
+  expect(lab.settingsMode()).toBe("600");
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByText("on, and wakes cloud sessions too")).toBeVisible({ timeout: 10_000 });
+  lab.run();
+  await expect.poll(() => world.sockudo.subscribers("private-hub-boxes")).toBe(1);
+
+  await backToList(page);
+  await list(page).getByText("claw sidebar").click();
+  await box(page).fill("Newest first, please");
+  await page.getByRole("button", { name: "Send" }).click();
+  // Only the signal can wake it in time: the box asks by itself once a minute.
+  await expect(page.getByRole("button", { name: /in the cloud, woken just now/ })).toBeVisible({
+    timeout: 10_000,
+  });
+  await snap("17-woken");
+  expect(lab.claude.heard()).toEqual([
+    { session: CLOUD_SESSION, text: expect.stringContaining("read tool") as unknown },
+  ]);
+  expect(await world.tool("read", { agent: "claw-12" })).toContain("Newest first, please");
+
+  expect(await lab.stop()).toBe(0);
+  lab.claude.set({ signedIn: false });
+  lab.run();
+  await box(page).fill("Are you there?");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("button", { name: /Home lab is signed out of Claude/ })).toBeVisible({
+    timeout: 10_000,
+  });
+  await backToList(page);
+  await expect(list(page).getByText("Home lab: signed out of Claude")).toBeVisible();
+  await snap("18-signed-out");
+  expect(lab.claude.heard()).toHaveLength(1);
+  await lab.stop();
+  expect(lab.output).not.toContain(key);
 });
 
 test("a hostile comment can't run anything", async ({ page, world, sample }) => {

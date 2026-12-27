@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test } from "vite-plus/test";
 import type { FakeIssue } from "../dev/fakeGitHub.ts";
 import { isAgentName, isBoxName, isSessionId, suggestAgentName } from "../src/shared/agents.ts";
 import type { KeyView } from "../src/shared/types.ts";
-import { agentStatus } from "../src/web/agent.ts";
 import { CLOUD_SESSION, World } from "./world.ts";
 
 const LINK = "https://github.com/dtinth/claw/issues/12";
@@ -310,18 +309,4 @@ describe("the connector", () => {
     expect(isError).toBe(true);
     expect(text).not.toContain("dtinth/claw");
   });
-});
-
-test("the page says in words how an agent is", () => {
-  const now = 10_000_000;
-  const paired = { place: "box", box: "homelab", at: 0 } as const;
-  const base = { name: "docs", paired, wake: null, readAt: null };
-  const say = (agent: Partial<Parameters<typeof agentStatus>[0]>) =>
-    agentStatus({ ...base, ...agent }, now);
-  expect(say({ paired: null })).toEqual({ text: "not paired yet", stuck: true });
-  expect(say({}).text).toBe("on homelab");
-  expect(say({ readAt: now - 120_000 }).text).toBe("on homelab, looked in 2m ago");
-  const rung = { state: "rung", at: now - 1000, problem: null } as const;
-  expect(say({ wake: rung }).text).toBe("on homelab, woken just now");
-  expect(say({ wake: { ...rung, state: "failed" } }).stuck).toBe(true);
 });

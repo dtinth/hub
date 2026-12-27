@@ -20,6 +20,7 @@ import type {
   Turn,
 } from "../shared/types.ts";
 import type { Place } from "../shared/agents.ts";
+import type { BoxReport, Call } from "../shared/calls.ts";
 import { type Db, transaction } from "./db.ts";
 import { Doorbell, type Paired } from "./doorbell.ts";
 import { oneOf } from "./unknown.ts";
@@ -139,11 +140,11 @@ export class Store {
   readonly #me: string;
   readonly #now: () => number;
 
-  constructor(db: Db, options: { me: string; now?: () => number }) {
+  constructor(db: Db, options: { me: string; now?: () => number; onCall?: () => void }) {
     this.#db = db;
     this.#me = options.me;
     this.#now = options.now ?? Date.now;
-    this.doorbell = new Doorbell(db, this.#now);
+    this.doorbell = new Doorbell(db, { now: this.#now, onCall: options.onCall ?? (() => {}) });
   }
 
   // ── What arrives ────────────────────────────────────────────────────────────────────────────
@@ -649,6 +650,20 @@ export class Store {
     return transaction(this.#db, () => this.doorbell.pair(name, place, sessionId));
   }
 
+  /** Takes a box's report, and hands it the calls that wait for it. */
+  answerBox(boxId: number, report: BoxReport): { calls: Call[]; changed: boolean } {
+    return transaction(this.#db, () => {
+      let changed = this.doorbell.noteBox(boxId, report);
+      for (const done of report.done) {
+        if (this.doorbell.noteOutcome(boxId, done)) changed = true;
+      }
+      // Without a sign-in, every call would fail. It is better off waiting.
+      const takes = report.wantsCalls && report.signedIn !== false;
+      const calls = takes ? this.doorbell.takeCalls(boxId, report) : [];
+      return { calls, changed: changed || calls.length > 0 };
+    });
+  }
+
   /**
    * What an agent finds when it reads its channels, or one of them. Reading answers the call that
    * brought it here. Null when no session has paired under this name.
@@ -812,6 +827,7 @@ export class Store {
     return {
       channels: this.#summaries(),
       agents: this.doorbell.agents(),
+      boxes: this.doorbell.boxes(),
       other: other.map((row): OtherThread => ({
         ...toThreadView(row),
         lastActivityAt: Number(row["last_activity_at"]),

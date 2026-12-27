@@ -73,6 +73,7 @@ jobs:
             -e GITHUB_CLIENT_ID=x -e GITHUB_CLIENT_SECRET=x hub
           for i in $(seq 20); do curl -fsS localhost:8787/healthz && break; sleep 1; done
           curl -fsS localhost:8787/ | grep '<div id="root">'
+          curl -fsS localhost:8787/hub-box.mjs -o hub-box.mjs && node hub-box.mjs help | grep setup
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8787/api/state)" = 401
           docker exec hub ls -l /data/hub.db
           docker stop hub && docker logs hub

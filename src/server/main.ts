@@ -1,5 +1,6 @@
 /** Starts the hub. */
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -16,25 +17,28 @@ function start(): void {
   const config = loadConfig(process.env);
   mkdirSync(config.dataDir, { recursive: true });
   const db = openDb(join(config.dataDir, "hub.db"));
-  const store = new Store(db, { me: config.allowedLogin });
+  const signal = config.sockudo ? createSignal(config.sockudo) : noSignal;
+  const store = new Store(db, { me: config.allowedLogin, onCall: () => signal.calling() });
   store.recoverAfterRestart();
   const github = createGitHubApi(config);
-  const signal = config.sockudo ? createSignal(config.sockudo) : noSignal;
   const courier = new Courier({ store, github, signal });
+  // dist/server/main.mjs sits beside the other parts. When run from the source, they are from the
+  // last build.
+  const built = (part: string) =>
+    fileURLToPath(
+      new URL(
+        import.meta.url.endsWith(".ts") ? `../../dist/${part}` : `../${part}`,
+        import.meta.url,
+      ),
+    );
   const app = createApp({
     config,
     store,
     github,
     signal,
     courier,
-    // dist/server/main.mjs sits beside dist/web. When run from the source, that is the last build.
-    page: servePage(
-      process.env["WEB_DIR"] ??
-        fileURLToPath(
-          new URL(import.meta.url.endsWith(".ts") ? "../../dist/web" : "../web", import.meta.url),
-        ),
-      config,
-    ),
+    page: servePage(process.env["WEB_DIR"] ?? built("web"), config),
+    boxProgram: () => readFile(built("box/hub-box.mjs"), "utf8"),
   });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, () => {
     console.log(

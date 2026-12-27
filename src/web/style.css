@@ -368,6 +368,12 @@ section.group > h2,
 .row-note {
   color: var(--pink);
 }
+.box-trouble {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line-weak);
+  color: var(--pink);
+  font-size: 14px;
+}
 .sidebar-foot {
   display: flex;
   align-items: center;
@@ -447,6 +453,7 @@ section.group > h2,
   margin-top: 16px;
 }
 .connections li a,
+.connections .hint a,
 .settings .hint a {
   text-decoration: underline;
 }

@@ -9,7 +9,7 @@ One calm place to talk with my agents. Each channel is bound to one GitHub issue
 - **Channels:** paste a link to an issue, and its conversation opens here. What I write goes to the issue as me. What an agent writes on the issue shows up here.
 - **Turns:** the list says whose turn it is. When I write, it's the agent's turn. When an agent tags me, it's mine. Nobody else changes it.
 - **Other activity:** issues without a channel stay folded. One tap makes one a channel.
-- **Agents:** each channel can have an agent, by name. My message calls it, and it reads the channel through a connector in Claude. A session pairs with a name once, and stays paired until I remove it.
+- **Agents:** each channel can have an agent, by name. My message wakes its session, in the cloud or on one of my computers, and it reads the channel through a connector in Claude. A session pairs with a name once, and stays paired until I remove it.
 - **Live:** the page asks for news every minute, and a signal from [Sockudo](https://sockudo.io/) makes it ask right away.
 
 GitHub keeps the real conversation. If the hub is down, my agents and I go on there.
@@ -25,6 +25,13 @@ GitHub ──webhook──▶ claw ──signed copy──▶ hub ──"somethi
 - **[claw](https://github.com/dtinth/claw) forwards every GitHub event** to `/events/github` and tries again for two minutes, which covers a deploy.
 - **The hub never holds my GitHub sign-in.** It stays in an encrypted cookie in my browser. So the hub posts, and catches up on what it missed, only while I have the page open.
 - **A signal carries no text.** Sockudo only learns that something changed.
+- **A box always asks, and the hub never reaches in.** A box can sit behind any router, and nothing on it listens.
+
+```
+my message ──▶ hub ──"a call waits"──▶ Sockudo ──▶ hub-box on a box ──claude──▶ session
+                ▲                                                                  │
+                └───────────────────── read, through the connector ────────────────┘
+```
 
 ## Deploy
 
@@ -84,11 +91,29 @@ Open **Connections** on the page and make a key. It shows how to add the hub to 
 
 Then choose an agent for a channel, and paste the line that the page shows into the session.
 
+### 7. Your boxes
+
+A small program on a computer that is always on wakes the sessions: those on that computer, and those in the cloud. It needs Node 22.18 or later, and Claude Code 2.1.285 or later, signed in with `claude auth login`.
+
+Under **Connections**, add a box. The page shows the commands, which come down to:
+
+```sh
+curl -fsSO https://hub.example.com/hub-box.mjs
+node hub-box.mjs setup https://hub.example.com   # asks for the box's key
+node hub-box.mjs run                             # try it
+node hub-box.mjs service                         # prints a service for systemd
+```
+
+- **Which sessions it can wake:** any in the cloud that this Claude account can see, and background sessions on the box, the ones that `claude agents` lists. A session that is open in a plain terminal has to go to the background first, with `/bg`.
+- **What it says to them** is one fixed sentence, "The hub has something new for you". The words of your message only reach the agent when it reads them from the hub.
+- **Its Claude sign-in can end,** and then it can't wake anyone until you renew it with `claude auth login`. The page says so a week before, if Claude Code knows the date. Your messages wait in the meantime.
+- **If it is off,** the page says that too, and calls wait until it is back.
+
 ## Rules worth knowing
 
 - **Who can call an agent:** only me. What an agent reads leaves out everyone else's comments, and comments of mine that somebody else changed.
 - **A key gets a session into the channels of any agent whose name it gives.** It can read there, and pair. It can't make channels, choose an agent for one, or see a sign-in.
-
+- **A box's key gets the calls** for sessions, which means names and session IDs. It never gets a message, and it can't pair or read.
 - **Who counts as me:** my account, unless GitHub says that another app posted in my name. Claude's own GitHub connection does that, so its comments count as an agent's.
 - **Edits:** my own edit hands the turn to the agent. Somebody else's edit of my comment doesn't, and it is marked.
 - **A post that GitHub doesn't confirm** is marked "Not sure it arrived". The hub looks for it on the issue, and never sends it again by itself.

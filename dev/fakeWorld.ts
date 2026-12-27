@@ -36,6 +36,7 @@ export class FakeWorld {
   output = "";
   /** Keys that a test made, which must not turn up anywhere either. */
   readonly keys: string[] = [];
+  connectorKey = "";
   #hub: ChildProcess | null = null;
   #gitHubServer: ServerType | null = null;
   #environment: Record<string, string> = {};
@@ -130,7 +131,7 @@ export class FakeWorld {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${this.keys.at(-1) ?? ""}`,
+        authorization: `Bearer ${this.connectorKey}`,
       },
       body: JSON.stringify({
         jsonrpc: "2.0",

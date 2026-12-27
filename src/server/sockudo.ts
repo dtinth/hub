@@ -8,8 +8,10 @@ import { createHash, createHmac } from "node:crypto";
 import type { SockudoConfig } from "./config.ts";
 import type { Secret } from "./secret.ts";
 
-/** The page listens here. Each box gets a channel of its own later. */
+/** The page listens here. */
 export const PAGE_CHANNEL = "private-hub";
+/** The boxes listen here, and hear only about calls. */
+export const BOX_CHANNEL = "private-hub-boxes";
 const EVENT = "changed";
 
 const sign = (secret: Secret, value: string) =>
@@ -35,9 +37,11 @@ export function signTrigger(config: SockudoConfig, body: string, timestamp: numb
 export interface Signal {
   /** Says that something changed. Several calls close together become one signal. */
   changed(): void;
+  /** Says that a call waits for a box. */
+  calling(): void;
 }
 
-export const noSignal: Signal = { changed() {} };
+export const noSignal: Signal = { changed() {}, calling() {} };
 
 export function createSignal(
   config: SockudoConfig,
@@ -46,10 +50,10 @@ export function createSignal(
   const send = options.fetch ?? fetch;
   const log = options.log ?? ((message) => console.warn(message));
   const delayMs = options.delayMs ?? 50;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  const waiting = new Set<string>();
 
-  async function trigger(): Promise<void> {
-    const body = JSON.stringify({ name: EVENT, channels: [PAGE_CHANNEL], data: "{}" });
+  async function trigger(channels: string[]): Promise<void> {
+    const body = JSON.stringify({ name: EVENT, channels, data: "{}" });
     const query = signTrigger(config, body, Math.floor(Date.now() / 1000));
     try {
       const response = await send(`${config.apiUrl}/apps/${config.appId}/events?${query}`, {
@@ -66,13 +70,15 @@ export function createSignal(
     }
   }
 
-  return {
-    changed() {
-      if (timer !== null) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void trigger();
+  const soon = (channel: string) => {
+    if (waiting.size === 0) {
+      setTimeout(() => {
+        const channels = [...waiting];
+        waiting.clear();
+        void trigger(channels);
       }, delayMs);
-    },
+    }
+    waiting.add(channel);
   };
+  return { changed: () => soon(PAGE_CHANNEL), calling: () => soon(BOX_CHANNEL) };
 }

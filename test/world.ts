@@ -8,7 +8,8 @@ import { createGitHubApi } from "../src/server/github.ts";
 import { Secret } from "../src/server/secret.ts";
 import { sealSession } from "../src/server/session.ts";
 import { Store } from "../src/server/store.ts";
-import type { AgentView, ChannelView, StateView } from "../src/shared/types.ts";
+import type { BoxAnswer, BoxReport, Call } from "../src/shared/calls.ts";
+import type { AgentView, BoxView, ChannelView, StateView } from "../src/shared/types.ts";
 
 export const EVENT_SECRET = "e".repeat(32);
 
@@ -37,6 +38,8 @@ export class World {
   readonly db: Db = openDb(":memory:");
   readonly logs: string[] = [];
   signals = 0;
+  /** How often the boxes were told that a call waits. */
+  boxSignals = 0;
   #key: string | null = null;
   store!: Store;
   courier!: Courier;
@@ -54,10 +57,17 @@ export class World {
       changed: () => {
         this.signals += 1;
       },
+      calling: () => {
+        this.boxSignals += 1;
+      },
     };
     const log = (message: string) => void this.logs.push(message);
     const github = createGitHubApi(testConfig, { fetch: this.github.fetch });
-    this.store = new Store(this.db, { me: "dtinth", now: () => this.now });
+    this.store = new Store(this.db, {
+      me: "dtinth",
+      now: () => this.now,
+      onCall: () => signal.calling(),
+    });
     this.store.recoverAfterRestart();
     this.courier = new Courier({
       store: this.store,
@@ -135,6 +145,31 @@ export class World {
   async connectorKey(): Promise<string> {
     const answer = await this.call("POST", "/keys", { name: crypto.randomUUID() });
     return ((await answer.json()) as { key: string }).key;
+  }
+
+  /** Adds a box, as the page does. */
+  async addBox(name: string): Promise<string> {
+    const answer = await this.call("POST", "/keys", { kind: "box", name });
+    return ((await answer.json()) as { key: string }).key;
+  }
+
+  async askAsBox(key: string, report: unknown, headers = {}): Promise<Response> {
+    return this.app.request("/box/calls", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, ...headers },
+      body: JSON.stringify(report),
+    });
+  }
+
+  /** Asks for calls, as the program on a box does. */
+  async takeCalls(key: string, report: Partial<BoxReport> = {}): Promise<Call[]> {
+    const whole = { host: "homelab", cloud: true, signedIn: true, signInEndsAt: null, done: [] };
+    const answer = await this.askAsBox(key, { ...whole, wantsCalls: true, ...report });
+    return ((await answer.json()) as BoxAnswer).calls;
+  }
+
+  async box(name: string): Promise<BoxView | undefined> {
+    return (await this.state()).boxes.find((box) => box.name === name);
   }
 
   async mcp(message: unknown, key: string | null, headers = {}): Promise<Response> {

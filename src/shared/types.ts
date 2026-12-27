@@ -57,6 +57,20 @@ export interface KeyView {
   lastUsedAt: number | null;
 }
 
+/** One of this person's computers, as the program there describes it. */
+export interface BoxView {
+  /** The ID of its key. */
+  id: number;
+  name: string;
+  /** Null until the program has run. */
+  host: string | null;
+  cloud: boolean;
+  signedIn: boolean | null;
+  signInEndsAt: number | null;
+  /** When it last asked for calls. */
+  seenAt: number | null;
+}
+
 /** An issue or pull request that has activity but no channel. */
 export interface OtherThread extends ThreadView {
   lastActivityAt: number;
@@ -73,6 +87,7 @@ export interface NewKeyView {
 export interface StateView {
   channels: ChannelSummary[];
   agents: AgentView[];
+  boxes: BoxView[];
   other: OtherThread[];
 }
 

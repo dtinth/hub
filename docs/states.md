@@ -55,7 +55,8 @@ stateDiagram-v2
 
 - **One waiting call per agent.** Another message changes nothing about it, because the call only says "read your channels".
 - **A message while the call is `ringing` or `rung`** makes a new one. The agent may have looked just before the message came.
-- **`ringing` to `waiting`** happens when it may work later, or when the box that took the call never came back.
+- **`ringing` to `waiting`** happens when it may work later, when the box that took the call has been silent for ten minutes, or when another session has taken the name over. If a newer call waits already, this one becomes `read` instead, because the newer one does for both.
+- **Tries get rarer:** after 1, 2, 5, 10, 15 and then every 30 minutes. After nine tries, about two hours, the call has failed. A new message starts over at once.
 - **Reading ends every open call** of that agent, also a failed one.
 
 ## Whose turn it is

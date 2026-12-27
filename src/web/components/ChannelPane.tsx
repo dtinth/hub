@@ -117,8 +117,9 @@ function ChannelTop({ view }: { view: ChannelView }) {
   const now = useNow();
   const menu = useRef<HTMLDialogElement>(null);
   const agentDialog = useRef<HTMLDialogElement>(null);
-  const agent = useStore($state)?.agents.find(({ name }) => name === channel.agent) ?? null;
-  const status = agent && agentStatus(agent, now);
+  const state = useStore($state);
+  const agent = state?.agents.find(({ name }) => name === channel.agent) ?? null;
+  const status = agent && agentStatus(agent, state?.boxes ?? [], now);
   const { busy, problem, run } = useAction();
   const done = channel.status === "done";
   const silent = channel.turn === "agent" ? silence(channel.lastActivityAt, now) : null;

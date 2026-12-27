@@ -117,11 +117,18 @@ function PairedSession({ agent }: { agent: AgentView }) {
   const now = useNow();
   const [removing, setRemoving] = useState(false);
   const { busy, problem, run } = useAction();
+  const boxes = useStore($state)?.boxes ?? [];
+  const status = agentStatus(agent, boxes, now);
   return (
     <>
       <p>
-        {agent.name} is {agentStatus(agent, now).text}.
+        {agent.name} is {status.text}.
       </p>
+      {status.stuck && (
+        <p className="hint">
+          Your message is safe and waits. See <PageLink to="/connections">Connections</PageLink>.
+        </p>
+      )}
       {agent.wake?.problem && <p className="problem">{agent.wake.problem}</p>}
       {agent.paired && (
         <p className="hint">Paired on {fullTime(agent.paired.at)}. This doesn't expire.</p>

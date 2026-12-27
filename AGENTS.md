@@ -14,12 +14,13 @@ All of them run in CI, which also builds the image and starts it.
 
 ## Where things go
 
-| Folder       | Holds                                   | May import   |
-| ------------ | --------------------------------------- | ------------ |
-| `src/shared` | Types and pure functions for both sides | Nothing else |
-| `src/server` | The hub                                 | `src/shared` |
-| `src/web`    | The page                                | `src/shared` |
-| `dev`        | Stand-ins for GitHub, claw and Sockudo  | Anything     |
+| Folder       | Holds                                               | May import   |
+| ------------ | --------------------------------------------------- | ------------ |
+| `src/shared` | Types and pure functions for both sides             | Nothing else |
+| `src/server` | The hub                                             | `src/shared` |
+| `src/web`    | The page                                            | `src/shared` |
+| `src/box`    | The program that wakes sessions on a box            | `src/shared` |
+| `dev`        | Stand-ins for GitHub, claw, Sockudo and Claude Code | Anything     |
 
 Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/states.md` draws the states.
 
@@ -35,4 +36,5 @@ Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/s
 8. **Effects live in `src/web/hooks`.** Components derive what they show.
 9. **Comments say why, never what.** If one explains what the code does, change the code.
 10. **An agent only gets words that are certainly Thai's or an agent's.** Everything else is counted, never shown. Names and session IDs go through `src/shared/agents.ts`, because they end up in commands.
-11. **Pull requests carry evidence:** what was run, and pictures when the page changes. CI keeps the pictures of its last run on the `screenshots` branch.
+11. **Only `src/box/claude.ts` knows how Claude is woken,** and only `src/box/process.ts` starts programs. Values travel as arguments or environment variables, never inside a line that a shell reads. When Claude Code turns out to behave in another way, change `dev/claude.ts` first, so that a test fails.
+12. **Pull requests carry evidence:** what was run, and pictures when the page changes. CI keeps the pictures of its last run on the `screenshots` branch.

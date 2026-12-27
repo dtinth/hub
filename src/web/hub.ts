@@ -295,8 +295,8 @@ export async function unpairAgent(name: string): Promise<void> {
   await check();
 }
 
-export async function createKey(name: string): Promise<NewKeyView> {
-  const made = await act<NewKeyView>("POST", "/keys", { name });
+export async function createKey(kind: KeyView["kind"], name: string): Promise<NewKeyView> {
+  const made = await act<NewKeyView>("POST", "/keys", { kind, name });
   await check();
   return made;
 }

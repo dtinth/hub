@@ -1,26 +1,64 @@
-/** What the page says about an agent, in a few words. */
-import type { AgentView } from "../shared/types.ts";
+/** What the page says about agents and boxes, in a few words. */
+import { BOX_OFF_AFTER_MS } from "../shared/calls.ts";
+import type { AgentView, BoxView } from "../shared/types.ts";
 import type { WakeState } from "../shared/wake.ts";
 import { since } from "./time.ts";
 
-export interface AgentStatus {
+export interface Status {
   text: string;
   /** True when nothing will happen until this person does something. */
   stuck: boolean;
 }
 
-export function agentStatus(agent: AgentView, now: number): AgentStatus {
+/** Say so this long before a sign-in ends, because only this person can renew it. */
+const SOON_MS = 7 * 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+
+/** How a box is. Null means that all is well, and there is nothing to say. */
+export function boxTrouble(box: BoxView, now: number): Status | null {
+  if (box.seenAt === null) return { text: "not set up yet", stuck: true };
+  if (now - box.seenAt > BOX_OFF_AFTER_MS) {
+    return { text: `off, last seen ${since(box.seenAt, now)}`, stuck: true };
+  }
+  if (box.signedIn === false) return { text: "signed out of Claude", stuck: true };
+  if (box.signInEndsAt !== null && box.signInEndsAt - now < SOON_MS) {
+    const days = Math.floor((box.signInEndsAt - now) / DAY_MS);
+    const when = days < 1 ? "within a day" : days === 1 ? "in a day" : `in ${days} days`;
+    return { text: `its Claude sign-in ends ${when}`, stuck: false };
+  }
+  return null;
+}
+
+/** Why no call can get to this agent's session right now, or null when one can. */
+function outOfReach(agent: AgentView, boxes: BoxView[], now: number): string | null {
+  const { paired } = agent;
+  if (!paired) return null;
+  const candidates = boxes.filter((box) =>
+    paired.place === "cloud" ? box.cloud : box.host === paired.box,
+  );
+  const troubles = candidates.map((box) => ({ box, trouble: boxTrouble(box, now) }));
+  if (troubles.some(({ trouble }) => !trouble?.stuck)) return null;
+  const [first] = troubles;
+  if (first) return `${first.box.name} is ${first.trouble?.text}`;
+  return paired.place === "cloud"
+    ? "no box wakes cloud sessions yet"
+    : `the hub doesn't know the box ${paired.box}`;
+}
+
+export function agentStatus(agent: AgentView, boxes: BoxView[], now: number): Status {
   const { paired, wake, readAt } = agent;
   if (!paired) return { text: "not paired yet", stuck: true };
   const where = paired.place === "cloud" ? "in the cloud" : `on ${paired.box}`;
+  const state = wake?.state ?? "read";
+  const obstacle = state === "waiting" ? outOfReach(agent, boxes, now) : null;
+  if (obstacle !== null) return { text: `can't be woken, because ${obstacle}`, stuck: true };
   const words: Record<WakeState, string> = {
-    waiting: ", waiting to be woken",
+    waiting: wake?.problem == null ? ", waiting to be woken" : ", will be tried again",
     ringing: ", waking up",
     rung: `, woken ${since(wake?.at ?? now, now)}`,
     failed: ", couldn't be woken",
     read: readAt === null ? "" : `, looked in ${since(readAt, now)}`,
   };
-  const state = wake?.state ?? "read";
   return { text: where + words[state], stuck: state === "failed" };
 }
 

@@ -1,10 +1,11 @@
 /**
- * The hub's HTTP side, with four doors:
+ * The hub's HTTP side, with five doors:
  *
  * - `/events/github` takes the events that claw forwards, signed the way GitHub signs its own.
  * - `/auth` signs in the one person who may use the hub.
  * - `/api` serves the page, for that person only.
  * - `/mcp` serves that person's agents, through the connector in Claude, with a key.
+ * - `/box` serves the program on that person's own computers, each with a key of its own.
  *
  * Every other address gets the page.
  */
@@ -14,11 +15,13 @@ import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { isAgentName } from "../shared/agents.ts";
 import { parseThreadRef, shorten } from "../shared/text.ts";
-import type { ErrorView, MeView, NewKeyView } from "../shared/types.ts";
+import type { BoxAnswer } from "../shared/calls.ts";
+import type { ErrorView, KeyView, MeView, NewKeyView } from "../shared/types.ts";
 import type { Config } from "./config.ts";
 import { type Courier, describe } from "./courier.ts";
 import { type GitHubApi, GitHubError, GitHubUnclearError, readEvent } from "./github.ts";
 import { bearer, showOnce } from "./keys.ts";
+import { readBoxReport } from "./box.ts";
 import { answerMcp } from "./mcp.ts";
 import {
   openSession,
@@ -28,7 +31,7 @@ import {
   SESSION_SECONDS,
 } from "./session.ts";
 import { verifySignature } from "./signature.ts";
-import { PAGE_CHANNEL, type Signal, signSubscription } from "./sockudo.ts";
+import { BOX_CHANNEL, PAGE_CHANNEL, type Signal, signSubscription } from "./sockudo.ts";
 import type { Store } from "./store.ts";
 import { isObject, type Json } from "./unknown.ts";
 
@@ -40,6 +43,8 @@ export interface AppDeps {
   courier: Courier;
   /** Serves the built page. Left out in tests. */
   page?: MiddlewareHandler;
+  /** The program for the boxes, as one file. Left out in tests. */
+  boxProgram?: () => Promise<string>;
   log?: (message: string) => void;
 }
 
@@ -69,6 +74,9 @@ class Problem extends Error {
 export function safePath(path: string | undefined): string {
   return path !== undefined && /^\/(?![/\\])[^\s\\]*$/.test(path) ? path : "/";
 }
+
+const isSocketId = (value: unknown): value is string =>
+  typeof value === "string" && /^[\w.-]{1,100}$/.test(value);
 
 export function createApp(deps: AppDeps): Hono<Env> {
   const { config, store, github, signal, courier } = deps;
@@ -152,6 +160,48 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return body === null ? c.body(null, status) : c.json(body, status);
   });
   app.all("/mcp", (c) => c.json({ error: "Only POST works here." }, 405, { allow: "POST" }));
+
+  // ── The program on each box ─────────────────────────────────────────────────────────────────
+
+  const sockudoFor = (channel: string) =>
+    config.sockudo && { key: config.sockudo.key, url: config.sockudo.url, channel };
+
+  const box = new Hono<{ Variables: { box: KeyView } }>();
+
+  box.use(bodyLimit({ maxSize: MAX_API_BYTES }), async (c, next) => {
+    if (c.req.header("origin") !== undefined) return c.json({ error: "Not from a page." }, 403);
+    const key = bearer(c.req.header("authorization"));
+    const entry = key && store.doorbell.openKey("box", key);
+    if (!entry) return c.json({ error: "The hub doesn't know this key." }, 401);
+    c.set("box", entry);
+    return next();
+  });
+
+  box.post("/calls", async (c) => {
+    const report = readBoxReport(await c.req.json().catch(() => null));
+    if (!report) return c.json({ error: "That isn't a box's report." }, 400);
+    const { calls, changed } = store.answerBox(c.get("box").id, report);
+    if (changed) signal.changed();
+    return c.json({ calls, sockudo: sockudoFor(BOX_CHANNEL) } satisfies BoxAnswer);
+  });
+
+  box.post("/listen", async (c) => {
+    const body: unknown = await c.req.json().catch(() => null);
+    const socketId = isObject(body) ? body["socketId"] : null;
+    if (!config.sockudo || !isSocketId(socketId)) return c.json({ error: "No." }, 400);
+    return c.json({ auth: signSubscription(config.sockudo, socketId, BOX_CHANNEL) });
+  });
+
+  app.route("/box", box);
+
+  /** The program holds no secret, so anyone may read it, as they may on GitHub. */
+  app.get("/hub-box.mjs", async (c) => {
+    if (!deps.boxProgram) return c.json({ error: "This hub was built without it." }, 404);
+    return c.body(await deps.boxProgram(), 200, {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "no-cache",
+    });
+  });
 
   // ── Signing in ──────────────────────────────────────────────────────────────────────────────
 
@@ -241,10 +291,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
   api.get("/me", async (c) => {
     const session = c.get("session");
     if (Date.now() - session.issuedAt > SESSION_RENEW_MS) await setSession(c, session);
-    const { sockudo } = config;
     return c.json({
       login: session.login,
-      sockudo: sockudo && { key: sockudo.key, url: sockudo.url, channel: PAGE_CHANNEL },
+      sockudo: sockudoFor(PAGE_CHANNEL),
     } satisfies MeView);
   });
 
@@ -256,9 +305,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   api.post("/sockudo/auth", async (c) => {
     const { socketId, channel } = await read(c);
     if (!config.sockudo || channel !== PAGE_CHANNEL) throw new Problem(403, "Not that channel.");
-    if (typeof socketId !== "string" || !/^[\w.-]{1,100}$/.test(socketId)) {
-      throw new Problem(400, "That isn't a socket ID.");
-    }
+    if (!isSocketId(socketId)) throw new Problem(400, "That isn't a socket ID.");
     return c.json({ auth: signSubscription(config.sockudo, socketId, channel) });
   });
 
@@ -399,8 +446,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
   api.get("/keys", (c) => c.json(store.doorbell.keys()));
 
   api.post("/keys", async (c) => {
-    const name = nameFrom((await read(c))["name"], "Claude");
-    const made = store.doorbell.createKey("connector", name);
+    const body = await read(c);
+    const kind = body["kind"] === "box" ? "box" : "connector";
+    const name = nameFrom(body["name"], kind === "box" ? "Home lab" : "Claude");
+    const made = store.doorbell.createKey(kind, name);
     if (!made) throw new Problem(409, `There is a key named ${name} already.`);
     signal.changed();
     return c.json({ id: made.id, key: showOnce(made.key) } satisfies NewKeyView, 201);

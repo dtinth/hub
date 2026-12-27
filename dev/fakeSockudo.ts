@@ -40,8 +40,13 @@ export class FakeSockudo {
     return this;
   }
 
-  close(): void {
+  /** Drops every line, as a restart does. */
+  hangUp(): void {
     for (const socket of this.#sockets.keys()) socket.terminate();
+  }
+
+  close(): void {
+    this.hangUp();
     this.#server.close();
   }
 

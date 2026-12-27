@@ -130,6 +130,17 @@ const MIGRATIONS = [
     UNIQUE (kind, name)
   ) STRICT;
   `,
+  // The boxes that wake sessions. A box is a key of its own, and what the program there last said.
+  `
+  ALTER TABLE keys ADD COLUMN host TEXT;
+  ALTER TABLE keys ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE keys ADD COLUMN signed_in INTEGER;
+  ALTER TABLE keys ADD COLUMN sign_in_ends_at INTEGER;
+  ALTER TABLE keys ADD COLUMN seen_at INTEGER;
+  ALTER TABLE wakes ADD COLUMN taken_by INTEGER REFERENCES keys (id) ON DELETE SET NULL;
+  -- The session that the box was sent to. The pairing may change while the call is on its way.
+  ALTER TABLE wakes ADD COLUMN session_id TEXT;
+  `,
 ];
 
 export function openDb(path: string): Db {

@@ -8,8 +8,9 @@
  * too many costs an agent a look and nothing else.
  */
 import { randomUUID } from "node:crypto";
-import type { Place } from "../shared/agents.ts";
-import type { AgentView, KeyView } from "../shared/types.ts";
+import { isSessionId, type Place } from "../shared/agents.ts";
+import { BOX_OFF_AFTER_MS, type BoxReport, type Call, type Done } from "../shared/calls.ts";
+import type { AgentView, BoxView, KeyView } from "../shared/types.ts";
 import { WAKE_STATES, type WakeState, wakeStatesBefore } from "../shared/wake.ts";
 import type { Db } from "./db.ts";
 import { hashKey, newKey } from "./keys.ts";
@@ -18,6 +19,10 @@ import { oneOf } from "./unknown.ts";
 
 /** A session that has just paired is awake, so it gets this long to read before it is called. */
 const JUST_PAIRED_MS = 2 * 60_000;
+/** A box that took a call and said nothing for this long has lost it. */
+const TAKEN_FOR_MS = 10 * 60_000;
+/** How long to wait before each next try. After the last one, the call has failed. */
+const TRY_AGAIN_MS = [1, 2, 5, 10, 15, 30, 30, 30].map((minutes) => minutes * 60_000);
 const READ_KEPT_MS = 7 * 24 * 60 * 60_000;
 /** Writing down every use would turn each request into a write. */
 const USE_NOTED_EVERY_MS = 60_000;
@@ -43,10 +48,13 @@ export interface Paired {
 export class Doorbell {
   readonly #db: Db;
   readonly #now: () => number;
+  readonly #onCall: () => void;
 
-  constructor(db: Db, now: () => number) {
+  /** `onCall` runs when a call starts to wait, before it is saved for good. */
+  constructor(db: Db, options: { now: () => number; onCall: () => void }) {
     this.#db = db;
-    this.#now = now;
+    this.#now = options.now;
+    this.#onCall = options.onCall;
   }
 
   // ── Agents ──────────────────────────────────────────────────────────────────────────────────
@@ -77,7 +85,8 @@ export class Doorbell {
       )
       .run(place.kind, place.kind === "box" ? place.box : null, sessionId, sessionId, now, id);
     this.#db
-      .prepare("UPDATE wakes SET not_before = ? WHERE agent_id = ? AND state = 'waiting'")
+      .prepare(`UPDATE wakes SET not_before = ?, attempts = 0, problem = NULL
+         WHERE agent_id = ? AND state = 'waiting'`)
       .run(now + JUST_PAIRED_MS, id);
     return { replaced: before["session_id"] !== null && before["session_id"] !== sessionId };
   }
@@ -111,6 +120,128 @@ export class Doorbell {
          DO UPDATE SET not_before = excluded.not_before, attempts = 0, problem = NULL`,
       )
       .run(randomUUID(), agentId, now, now, now);
+    this.#onCall();
+  }
+
+  /**
+   * Hands a box the calls for its own sessions, and for those in the cloud if it wakes them. The
+   * box has to say how each one went, or it goes to whoever asks next.
+   */
+  takeCalls(boxId: number, box: Pick<BoxReport, "host" | "cloud">): Call[] {
+    const now = this.#now();
+    const lost = this.#db
+      .prepare("SELECT id FROM wakes WHERE state = 'ringing' AND changed_at < ?")
+      .all(now - TAKEN_FOR_MS);
+    for (const row of lost) this.#waitAgain(String(row["id"]), now, null);
+    return this.#db
+      .prepare(
+        `UPDATE wakes SET state = 'ringing', changed_at = ?, attempts = attempts + 1, taken_by = ?,
+           session_id = (SELECT session_id FROM agents WHERE id = agent_id)
+         WHERE ${mayBecome("ringing")} AND not_before <= ? AND agent_id IN
+           (SELECT id FROM agents WHERE (place = 'box' AND box = ?) OR (place = 'cloud' AND ?))
+         RETURNING id, session_id,
+           (SELECT name FROM agents WHERE id = agent_id) AS agent,
+           (SELECT place FROM agents WHERE id = agent_id) AS place`,
+      )
+      .all(now, boxId, now, box.host, box.cloud ? 1 : 0)
+      .map((row) => ({
+        id: String(row["id"]),
+        agent: String(row["agent"]),
+        place: oneOf(row["place"], ["cloud", "box"]),
+        session: String(row["session_id"]),
+      }));
+  }
+
+  /** Takes down how a call went. False if the call has moved on, so that nothing changed. */
+  noteOutcome(boxId: number, done: Done): boolean {
+    const now = this.#now();
+    const row = this.#db
+      .prepare(
+        `SELECT w.agent_id, w.attempts, w.session_id, a.session_id AS session_now, a.place
+         FROM wakes w JOIN agents a ON a.id = w.agent_id
+         WHERE w.id = ? AND w.state = 'ringing' AND w.taken_by = ?`,
+      )
+      .get(done.id, boxId);
+    if (!row) return false;
+    if (row["session_id"] !== row["session_now"]) {
+      // Another session took the name over in the meantime, and it has heard nothing yet.
+      this.#waitAgain(done.id, now, null);
+      return true;
+    }
+    if (done.result === "rung") {
+      if (
+        done.session !== undefined &&
+        isSessionId("box", done.session) &&
+        row["place"] === "box"
+      ) {
+        this.#db
+          .prepare("UPDATE agents SET session_id = ? WHERE id = ?")
+          .run(done.session, Number(row["agent_id"]));
+      }
+      this.#finish(done.id, "rung", null);
+      return true;
+    }
+    const delay = done.result === "later" ? TRY_AGAIN_MS[Number(row["attempts"]) - 1] : undefined;
+    if (delay === undefined) this.#finish(done.id, "failed", done.problem);
+    else this.#waitAgain(done.id, now + delay, done.problem);
+    return true;
+  }
+
+  #finish(id: string, state: "rung" | "failed" | "read", problem: string | null): void {
+    this.#db
+      .prepare(
+        `UPDATE wakes SET state = ?, problem = ?, changed_at = ? WHERE id = ? AND ${mayBecome(state)}`,
+      )
+      .run(state, problem, this.#now(), id);
+  }
+
+  /** Puts a call back, unless a newer one waits already. That one then does for both. */
+  #waitAgain(id: string, notBefore: number, problem: string | null): void {
+    const newer = this.#db
+      .prepare(
+        `SELECT 1 FROM wakes WHERE state = 'waiting'
+         AND agent_id = (SELECT agent_id FROM wakes WHERE id = ?)`,
+      )
+      .get(id);
+    if (newer) {
+      this.#finish(id, "read", null);
+      return;
+    }
+    this.#db
+      .prepare(
+        `UPDATE wakes SET state = 'waiting', problem = ?, not_before = ?, changed_at = ?,
+           taken_by = NULL WHERE id = ? AND ${mayBecome("waiting")}`,
+      )
+      .run(problem, notBefore, this.#now(), id);
+  }
+
+  // ── Boxes ───────────────────────────────────────────────────────────────────────────────────
+
+  /** Takes down what a box says about itself. True if that is news. */
+  noteBox(boxId: number, report: BoxReport): boolean {
+    const signedIn = report.signedIn === null ? null : report.signedIn ? 1 : 0;
+    const now = this.#now();
+    const said = [report.host, report.cloud ? 1 : 0, signedIn, report.signInEndsAt] as const;
+    const news = this.#db
+      .prepare(
+        `SELECT 1 FROM keys WHERE id = ? AND NOT (host IS ? AND cloud IS ? AND signed_in IS ?
+           AND sign_in_ends_at IS ? AND seen_at > ?)`,
+      )
+      .get(boxId, ...said, now - BOX_OFF_AFTER_MS);
+    this.#db
+      .prepare(
+        `UPDATE keys SET host = ?, cloud = ?, signed_in = ?, sign_in_ends_at = ?, seen_at = ?
+         WHERE id = ?`,
+      )
+      .run(...said, now, boxId);
+    return news !== undefined;
+  }
+
+  boxes(): BoxView[] {
+    return this.#db
+      .prepare("SELECT * FROM keys WHERE kind = 'box' ORDER BY name")
+      .all()
+      .map(toBoxView);
   }
 
   /** The agent has read its channels, so nobody has to call it any more. */
@@ -200,6 +331,18 @@ function toAgentView(row: Row): AgentView {
             problem: text(row["problem"]),
           },
     readAt: time(row["read_at"]),
+  };
+}
+
+function toBoxView(row: Row): BoxView {
+  return {
+    id: Number(row["id"]),
+    name: String(row["name"]),
+    host: text(row["host"]),
+    cloud: row["cloud"] === 1,
+    signedIn: row["signed_in"] === null ? null : row["signed_in"] === 1,
+    signInEndsAt: time(row["sign_in_ends_at"]),
+    seenAt: time(row["seen_at"]),
   };
 }
 
