@@ -378,7 +378,9 @@ test("a box wakes the agent as soon as I write, it answers, and the page says wh
   const channel = news.match(/Channel ([\w-]+)\./)?.[1];
   const text = "@dtinth Done: newest first. Shall I merge it?";
   expect(await world.tool("answer", { agent: "claw-12", channel, text })).toContain("Posted on");
-  await expect(page.getByText("Done: newest first.")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("article").getByText("Done: newest first.")).toBeVisible({
+    timeout: 10_000,
+  });
   await expect(page.locator(".turn")).toHaveText("Your turn");
   await snap("19-answered");
   expect(sample.sidebar.comments.at(-1)).toMatchObject({ login: BOT, body: text });
