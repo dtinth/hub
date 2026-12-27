@@ -4,7 +4,7 @@ import type { KeyView, NewKeyView } from "../../shared/types.ts";
 import { useAction } from "../hooks/useAction.ts";
 import { useNow } from "../hooks/useNow.ts";
 import { $keys, createKey, removeKey } from "../hub.ts";
-import { ago } from "../time.ts";
+import { since } from "../time.ts";
 import { CopyBox } from "./CopyBox.tsx";
 import { BackIcon } from "./icons.tsx";
 import { PageLink } from "./Sidebar.tsx";
@@ -130,7 +130,7 @@ function KeyRow({ entry, onRemoved }: { entry: KeyView; onRemoved: () => void })
       ? "never used"
       : now - entry.lastUsedAt < 2 * 60_000
         ? "in use"
-        : `last used ${ago(entry.lastUsedAt, now)} ago`;
+        : `last used ${since(entry.lastUsedAt, now)}`;
   const remove = () =>
     run(async () => {
       await removeKey(entry.id);
