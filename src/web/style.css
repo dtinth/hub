@@ -446,7 +446,8 @@ section.group > h2,
   gap: 12px;
   margin-top: 16px;
 }
-.connections li a {
+.connections li a,
+.settings .hint a {
   text-decoration: underline;
 }
 .keys {
