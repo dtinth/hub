@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
+import { createClaw } from "./claw.ts";
 import { ConfigError, loadConfig } from "./config.ts";
 import { Courier } from "./courier.ts";
 import { openDb } from "./db.ts";
@@ -21,7 +22,8 @@ function start(): void {
   const store = new Store(db, { me: config.allowedLogin, onCall: () => signal.calling() });
   store.recoverAfterRestart();
   const github = createGitHubApi(config);
-  const courier = new Courier({ store, github, signal });
+  const claw = config.clawUrl === null ? null : createClaw({ ...config, clawUrl: config.clawUrl });
+  const courier = new Courier({ store, github, signal, claw });
   // dist/server/main.mjs sits beside the other parts. When run from the source, they are from the
   // last build.
   const built = (part: string) =>
@@ -46,6 +48,10 @@ function start(): void {
         `Live signal: ${config.sockudo ? config.sockudo.url : "off, the page checks every minute"}.`,
     );
   });
+
+  const postAnswers = () => void courier.postAnswers();
+  postAnswers();
+  setInterval(postAnswers, 60_000).unref();
 
   // A deploy lets requests and posts to GitHub finish. Docker allows 10 seconds.
   const stop = () => {

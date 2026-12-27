@@ -1,8 +1,11 @@
 /**
- * Carries messages between the hub and GitHub: posts what this person wrote, and fetches what the
- * hub missed. Both need this person's GitHub sign-in, so they run only while the page is open.
+ * Carries messages between the hub and GitHub.
+ *
+ * Posting what this person wrote, and fetching what the hub missed, needs their GitHub sign-in, so
+ * both run only while the page is open. What an agent answered goes through claw at any time.
  */
 import { sameText } from "../shared/text.ts";
+import { type Claw, ClawError } from "./claw.ts";
 import { type GitHubApi, GitHubError, MAX_COMMENTS } from "./github.ts";
 import type { Secret } from "./secret.ts";
 import type { Signal } from "./sockudo.ts";
@@ -18,6 +21,8 @@ export interface CourierOptions {
   store: Store;
   github: GitHubApi;
   signal: Signal;
+  /** Posts for agents. Null when the hub doesn't know where claw is. */
+  claw?: Claw | null;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
   log?: (message: string) => void;
@@ -34,6 +39,7 @@ export class Courier {
       now: Date.now,
       wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       log: (message) => console.warn(message),
+      claw: null,
       ...options,
     };
   }
@@ -61,11 +67,90 @@ export class Courier {
     const { store, signal } = this.#options;
     const row = store.outboxRow(id);
     if (!row || row.state === "sent") return;
+    if (row.senderKind === "agent") {
+      if (!store.pass(row.channelId)) await this.getPass(row.channelId, token);
+      if (store.requeue(id)) signal.changed();
+      await this.postAnswer(id);
+      return;
+    }
     await this.#inLine(row.channelId, async () => {
       if (store.outboxRow(id)?.state === "unsure" && (await this.#findOnGitHub(id, token))) return;
       if (store.requeue(id)) signal.changed();
       await this.#deliver(id, token);
     });
+  }
+
+  // ── Answers of agents ───────────────────────────────────────────────────────────────────────
+
+  /**
+   * Has claw post an agent's answer, after the ones before it. Unlike this person's messages, these
+   * are tried again by themselves: claw looks at the issue before it posts a second time.
+   */
+  postAnswer(id: string): Promise<void> {
+    const row = this.#options.store.outboxRow(id);
+    if (!row) return Promise.resolve();
+    return this.#inLine(row.channelId, () => this.#deliverAnswer(id));
+  }
+
+  /** Tries every answer that may not have arrived. The hub does this each minute. */
+  async postAnswers(): Promise<void> {
+    if (!this.#options.claw) return;
+    await Promise.all(this.#options.store.answersOnTheWay().map(({ id }) => this.postAnswer(id)));
+  }
+
+  get canPostAnswers(): boolean {
+    return this.#options.claw !== null;
+  }
+
+  async #deliverAnswer(id: string): Promise<void> {
+    const { store, claw, signal } = this.#options;
+    const row = store.outboxRow(id);
+    const pass = row && store.pass(row.channelId);
+    if (!row || !pass || !claw || row.state === "sent" || row.state === "failed") return;
+    const first = store.answersOnTheWay().find((other) => other.channelId === row.channelId);
+    // One that is stuck holds back the ones after it, or they would arrive in the wrong order.
+    if (first?.id !== id) return;
+    if (row.state === "unsure") store.requeue(id);
+    if (!store.startSending(id)) return;
+    try {
+      const since = row.attemptedAt === null ? null : row.createdAt;
+      const comment = await claw.postComment(pass, row.body, since);
+      if (store.isClaimed(row.channelId, comment.externalId, id)) {
+        store.markUnsent(id, "failed", "The same words are on the issue already.");
+      } else {
+        store.settle(id, comment);
+      }
+    } catch (error) {
+      if (!(error instanceof ClawError)) {
+        store.markUnsent(id, "unsure", describe(error));
+      } else if (error.status === 401) {
+        const problem = `claw wants a new pass: ${error.message}`;
+        store.dropPass(row.channelId, problem);
+        store.requeue(id, problem);
+      } else {
+        store.markUnsent(id, "failed", `claw couldn't post it: ${error.message}`);
+      }
+    }
+    signal.changed();
+  }
+
+  /** Gets claw's leave to post in every channel whose agent can't answer through the hub yet. */
+  async getPasses(token: Secret): Promise<void> {
+    const { store } = this.#options;
+    for (const { id } of store.withoutPass()) await this.getPass(id, token);
+    await this.postAnswers();
+  }
+
+  async getPass(channelId: string, token: Secret): Promise<void> {
+    const { store, claw, signal } = this.#options;
+    const target = store.target(channelId);
+    if (!claw || !target || store.pass(channelId)) return;
+    try {
+      store.savePass(channelId, await claw.makePass(token, target.repo, target.number));
+      signal.changed();
+    } catch (error) {
+      if (store.dropPass(channelId, describe(error))) signal.changed();
+    }
   }
 
   /** Resolves when no message is on its way to GitHub, so a deploy can wait for that. */

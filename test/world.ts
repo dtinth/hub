@@ -1,5 +1,7 @@
 /** A whole hub around a fake GitHub, with a clock that only the test moves. */
 import { FakeGitHub, type FakeEvent, signEvent } from "../dev/fakeGitHub.ts";
+import { FakeClaw } from "../dev/fakeClaw.ts";
+import { createClaw } from "../src/server/claw.ts";
 import { createApp } from "../src/server/app.ts";
 import { type Config, loadConfig } from "../src/server/config.ts";
 import { Courier } from "../src/server/courier.ts";
@@ -42,6 +44,9 @@ export class World {
   boxSignals = 0;
   #key: string | null = null;
   store!: Store;
+  readonly claw = new FakeClaw(this.github, { secret: EVENT_SECRET, now: () => this.now });
+  /** Whether the hub is told where claw is. */
+  knowsClaw = false;
   courier!: Courier;
   app!: ReturnType<typeof createApp>;
   /** What the hub does while it waits before it looks at the issue again. */
@@ -73,6 +78,9 @@ export class World {
       store: this.store,
       github,
       signal,
+      claw: this.knowsClaw
+        ? createClaw({ ...testConfig, clawUrl: "https://claw.test" }, { fetch: this.claw.fetch })
+        : null,
       log,
       now: () => this.now,
       wait: async () => this.whileWaiting(),

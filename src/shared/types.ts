@@ -34,6 +34,8 @@ export interface ChannelSummary {
   unsent: number;
   /** The name of the agent that this channel wakes. */
   agent: string | null;
+  /** Why the agent can't answer through the hub, if claw said no. It still can on GitHub. */
+  answerProblem: string | null;
   thread: ThreadView;
 }
 

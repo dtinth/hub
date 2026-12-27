@@ -39,7 +39,7 @@ describe("the drawings are the code's own tables", () => {
 
   test("the drawing of the outbox is the code's own table", () => {
     expect(drawings[0]!.toSorted()).toEqual(real(OUTBOX_MOVES).toSorted());
-    expect(statesBefore("queued")).toEqual(["unsure", "failed"]);
+    expect(statesBefore("queued")).toEqual(["sending", "unsure", "failed"]);
   });
 
   test("the drawing of a wake-up is the code's own table", () => {

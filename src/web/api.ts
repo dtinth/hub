@@ -3,12 +3,12 @@ import type { ErrorView } from "../shared/types.ts";
 
 /** The hub answered, and the answer is no. */
 export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly code: ErrorView["code"],
-  ) {
+  readonly status: number;
+  readonly code: ErrorView["code"];
+  constructor(status: number, message: string, code: ErrorView["code"]) {
     super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 

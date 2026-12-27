@@ -141,6 +141,12 @@ const MIGRATIONS = [
   -- The session that the box was sent to. The pairing may change while the call is on its way.
   ALTER TABLE wakes ADD COLUMN session_id TEXT;
   `,
+  // What lets claw post an agent's answers on this channel's issue, or why claw gave none. A pass
+  // is no use without EVENT_SECRET, so a copy of this file can't post.
+  `
+  ALTER TABLE channels ADD COLUMN pass TEXT;
+  ALTER TABLE channels ADD COLUMN pass_problem TEXT;
+  `,
 ];
 
 export function openDb(path: string): Db {

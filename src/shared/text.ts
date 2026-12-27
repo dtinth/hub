@@ -67,6 +67,9 @@ export function excerpt(body: string, max = 140): string {
   return shorten(text, max);
 }
 
+/** GitHub's own limit for a comment. */
+export const MAX_COMMENT_LENGTH = 65_536;
+
 /** GitHub stores line ends its own way, so two copies of one text are compared without them. */
 export function sameText(a: string, b: string): boolean {
   const plain = (text: string) => text.replace(/\r\n?/g, "\n").trim();

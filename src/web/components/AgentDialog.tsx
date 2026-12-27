@@ -91,6 +91,11 @@ export function AgentDialog(props: {
             </button>
           )}
         </div>
+        {agent && name === agent.name && channel.answerProblem !== null && (
+          <p className="problem">
+            {agent.name} can't answer through the hub, only on GitHub. {channel.answerProblem}
+          </p>
+        )}
         {agent && name === agent.name && (
           <>
             <hr />

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, type ServerType } from "@hono/node-server";
 import { type FakeEvent, FakeGitHub, type FakeIssue, signEvent } from "./fakeGitHub.ts";
+import { FakeClaw } from "./fakeClaw.ts";
 import { FakeSockudo } from "./fakeSockudo.ts";
 
 const BOT = "dtinth-claw[bot]";
@@ -30,6 +31,7 @@ const SESSION_SECRET = "session-secret-".padEnd(32, "s");
 export class FakeWorld {
   readonly github = new FakeGitHub();
   readonly sockudo = new FakeSockudo();
+  readonly claw = new FakeClaw(this.github, { secret: EVENT_SECRET });
   readonly #folder = mkdtempSync(join(tmpdir(), "hub-"));
   url = "";
   /** Everything the hub has printed. */
@@ -38,13 +40,14 @@ export class FakeWorld {
   readonly keys: string[] = [];
   connectorKey = "";
   #hub: ChildProcess | null = null;
-  #gitHubServer: ServerType | null = null;
+  readonly #servers: ServerType[] = [];
   #environment: Record<string, string> = {};
 
   async start(port = 0): Promise<this> {
     await this.sockudo.listen();
     const gitHub = await listen(this.github.app.fetch, 0);
-    this.#gitHubServer = gitHub.server;
+    const claw = await listen(this.claw.app.fetch, 0);
+    this.#servers.push(gitHub.server, claw.server);
     // The hub's own address has to be known before it starts, so find a free one first.
     const probe = await listen(() => new Response(""), port);
     await new Promise((resolve) => probe.server.close(resolve));
@@ -56,6 +59,7 @@ export class FakeWorld {
       DATA_DIR: this.#folder,
       SESSION_SECRET,
       EVENT_SECRET,
+      CLAW_URL: `http://localhost:${claw.port}`,
       GITHUB_CLIENT_ID: "client",
       GITHUB_CLIENT_SECRET: "github-client-secret",
       GITHUB_API_URL: gitHubUrl,
@@ -106,7 +110,7 @@ export class FakeWorld {
   async stop(): Promise<void> {
     await this.stopHub();
     this.sockudo.close();
-    this.#gitHubServer?.close();
+    for (const server of this.#servers) server.close();
   }
 
   /** Every secret that turned up in what the hub printed or saved. There should be none. */

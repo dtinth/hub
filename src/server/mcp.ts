@@ -4,9 +4,13 @@
  *
  * The key says that a call comes from this person's Claude account, not which session makes it. So a
  * session says who it is, and the page shows that name. What it can do here is small on purpose: it
- * can't make channels, choose which channels it sees, or see a sign-in.
+ * can answer in the channels that this person gave to its name, and it can't make channels, choose
+ * which ones it sees, or see a sign-in.
  */
+import { randomUUID } from "node:crypto";
 import { isAgentName, isBoxName, isSessionId, type Place } from "../shared/agents.ts";
+import { MAX_COMMENT_LENGTH } from "../shared/text.ts";
+import type { Courier } from "./courier.ts";
 import type { AgentChannel, Store } from "./store.ts";
 import { isObject, type Json, stringOr } from "./unknown.ts";
 
@@ -18,7 +22,7 @@ const INSTRUCTIONS = `The hub is where the user talks with their agents. Each of
 
 When the user asks you to pair with the hub under a name, call pair once. The pairing never expires. From then on the hub wakes this session whenever the user writes in one of your channels.
 
-When you are woken, call read. Lines marked NEW are the user's own words, for you to act on.`;
+When you are woken, call read. Lines marked NEW are the user's own words, for you to act on. Answer with answer, which posts a comment on the channel's issue. That works for as long as you are paired, also when your permission for the repository has ended.`;
 
 const AGENT = {
   type: "string",
@@ -87,13 +91,39 @@ const TOOLS = [
   },
 ];
 
+/** Added to the others when the hub knows where claw is. */
+const ANSWER_TOOL = {
+  name: "answer",
+  title: "Answer in a channel",
+  description:
+    "Posts a comment on the channel's GitHub issue, as the bot. Use it instead of commenting yourself. Mention the user, as read tells you, only when it is their turn: when you need a decision or have finished. A comment without a mention is progress, which they see without being asked for anything. To offer quick replies, end the text with an HTML comment that starts with the line 'Suggested quick replies:' and has one '- ' line for each. If you didn't get an answer from this tool, call it again with the same text. It won't be posted twice.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      agent: AGENT,
+      channel: { type: "string", description: "The channel's ID, as read shows it." },
+      text: { type: "string", description: "The comment, in GitHub's Markdown." },
+    },
+    required: ["agent", "channel", "text"],
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+/** An agent shouldn't have to wait longer than this to hear how its answer fared. */
+const ANSWER_WAIT_MS = 10_000;
+
 /** A problem with the call itself, by JSON-RPC's numbers. */
 class RpcError extends Error {
-  constructor(
-    readonly code: number,
-    message: string,
-  ) {
+  readonly code: number;
+  constructor(code: number, message: string) {
     super(message);
+    this.code = code;
   }
 }
 
@@ -102,6 +132,9 @@ class ToolError extends Error {}
 
 export interface McpDeps {
   store: Store;
+  courier: Pick<Courier, "canPostAnswers" | "postAnswer">;
+  /** This person's GitHub name, for agents to mention. */
+  me: string;
   /** Something changed that the page shows. */
   onChange: () => void;
 }
@@ -112,7 +145,7 @@ export interface McpAnswer {
 }
 
 /** Answers one JSON-RPC message. */
-export function answerMcp(deps: McpDeps, message: unknown): McpAnswer {
+export async function answerMcp(deps: McpDeps, message: unknown): Promise<McpAnswer> {
   if (!isObject(message) || message["jsonrpc"] !== "2.0" || typeof message["method"] !== "string") {
     return { status: 400, body: rpcError(null, -32600, "Expected one JSON-RPC 2.0 message.") };
   }
@@ -123,7 +156,7 @@ export function answerMcp(deps: McpDeps, message: unknown): McpAnswer {
     const params = isObject(message["params"]) ? message["params"] : {};
     return {
       status: 200,
-      body: { jsonrpc: "2.0", id, result: run(deps, message["method"], params) },
+      body: { jsonrpc: "2.0", id, result: await run(deps, message["method"], params) },
     };
   } catch (error) {
     if (!(error instanceof RpcError)) throw error;
@@ -137,7 +170,7 @@ const rpcError = (id: unknown, code: number, message: string): Json => ({
   error: { code, message },
 });
 
-function run(deps: McpDeps, method: string, params: Json): Json {
+async function run(deps: McpDeps, method: string, params: Json): Promise<Json> {
   switch (method) {
     case "initialize": {
       const asked = PROTOCOL_VERSIONS.find((version) => version === params["protocolVersion"]);
@@ -151,11 +184,11 @@ function run(deps: McpDeps, method: string, params: Json): Json {
     case "ping":
       return {};
     case "tools/list":
-      return { tools: TOOLS };
+      return { tools: deps.courier.canPostAnswers ? [...TOOLS, ANSWER_TOOL] : TOOLS };
     case "tools/call": {
       const args = isObject(params["arguments"]) ? params["arguments"] : {};
       try {
-        return toolResult(callTool(deps, stringOr(params["name"]), args), false);
+        return toolResult(await callTool(deps, stringOr(params["name"]), args), false);
       } catch (error) {
         if (!(error instanceof ToolError)) throw error;
         return toolResult(error.message, true);
@@ -171,12 +204,14 @@ const toolResult = (text: string, isError: boolean): Json => ({
   isError,
 });
 
-function callTool(deps: McpDeps, tool: string, args: Json): string {
+function callTool(deps: McpDeps, tool: string, args: Json): string | Promise<string> {
   switch (tool) {
     case "pair":
       return pair(deps, args);
     case "read":
       return read(deps, args);
+    case "answer":
+      return answer(deps, args);
     default:
       throw new RpcError(-32602, `The hub has no tool named ${tool}.`);
   }
@@ -228,7 +263,7 @@ function placeFrom(args: Json): Place {
   return { kind: "box", box };
 }
 
-function read({ store, onChange }: McpDeps, args: Json): string {
+function read({ store, me, onChange }: McpDeps, args: Json): string {
   const agent = agentFrom(args);
   const only = stringOr(args["channel"]).trim() || undefined;
   const channels = store.readAsAgent(agent, only);
@@ -244,7 +279,7 @@ function read({ store, onChange }: McpDeps, args: Json): string {
   const quiet = channels.filter((channel) => !shown.includes(channel));
   return [
     ...(news.length === 0 ? ["Nothing new."] : []),
-    ...shown.map(describeChannel),
+    ...shown.map((channel) => describeChannel(channel, me)),
     ...(quiet.length > 0
       ? [
           [
@@ -256,10 +291,53 @@ function read({ store, onChange }: McpDeps, args: Json): string {
   ].join("\n\n");
 }
 
-function describeChannel(channel: AgentChannel): string {
+/** Saves the answer first, so that it survives a restart, and then tells how it fared. */
+async function answer({ store, courier, onChange }: McpDeps, args: Json): Promise<string> {
+  const agent = agentFrom(args);
+  const id = stringOr(args["channel"]).trim();
+  const text = stringOr(args["text"]).trimEnd();
+  if (text.trim() === "") throw new ToolError("text is empty.");
+  if (text.length > MAX_COMMENT_LENGTH) {
+    throw new ToolError("GitHub takes 65,536 characters at most. Shorten it, or answer twice.");
+  }
+  const channel = store.channelOfAgent(agent, id);
+  if (!channel) {
+    throw new ToolError(
+      `${agent} isn't paired, or has no channel with that ID. Call read to see yours.`,
+    );
+  }
+  if (!courier.canPostAnswers || !channel.canAnswer) {
+    throw new ToolError(
+      `The hub can't post on ${channel.url} yet. Comment there yourself, with claw exec.`,
+    );
+  }
+  const before = store.sameAnswer(id, agent, text);
+  const message = before?.id ?? randomUUID();
+  if (!before) store.enqueue(id, message, text, { kind: "agent", name: agent });
+  onChange();
+  await Promise.race([
+    courier.postAnswer(message),
+    new Promise((resolve) => setTimeout(resolve, ANSWER_WAIT_MS).unref()),
+  ]);
+  const row = store.outboxRow(message);
+  if (row?.state === "sent") return `Posted on ${channel.url}.`;
+  if (row?.state === "failed") {
+    // The agent hears it here and can do something about it, so the user doesn't have to.
+    store.discard(message);
+    onChange();
+    throw new ToolError(`Not posted. ${row.error}`);
+  }
+  return "Saved, but not on GitHub yet. The hub goes on trying by itself, so don't send it again.";
+}
+
+function describeChannel(channel: AgentChannel, me: string): string {
   const about = [
     `# ${channel.url}`,
-    `Channel ${channel.id}${channel.done ? ", which the user marked as done" : ""}. Answer with a comment on the issue, and mention the user in it when it is their turn.`,
+    `Channel ${channel.id}${channel.done ? ", which the user marked as done" : ""}. ${
+      channel.canAnswer
+        ? "Answer with the answer tool"
+        : "Answer with a comment on the issue, through claw exec"
+    }, and mention @${me} in it when it is their turn.`,
     ...(channel.earlier > 0 ? [`${channel.earlier} earlier lines are on GitHub.`] : []),
     ...(channel.hidden > 0
       ? [

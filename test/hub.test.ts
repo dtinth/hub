@@ -554,10 +554,11 @@ test("an agent's message through the outbox moves the turn once and is recognize
   await world.send(id, "go");
   world.tick();
   world.store.enqueue(id, "answer-1", "@dtinth done", { kind: "agent", name: "sidebar" });
-  expect((await world.channel(id)).channel.turn).toBe("me");
+  expect((await world.channel(id)).channel.turn).toBe("agent");
   world.store.startSending("answer-1");
   world.github.comment(issue, BOT, "@dtinth done");
   expect(await world.deliverAll()).toEqual(["duplicate", "own"]);
+  expect((await world.channel(id)).channel.turn).toBe("me");
   // Only this person's own messages go out with this person's sign-in.
   world.store.enqueue(id, "answer-2", "more", { kind: "agent", name: "sidebar" });
   await world.call("POST", "/catch-up");

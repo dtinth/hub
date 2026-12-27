@@ -331,7 +331,7 @@ test("choose an agent, connect Claude, and see the agent wake up", async ({
   await expect(dialog.getByText(/^Pair with my hub as claw-12/)).toBeVisible();
 });
 
-test("a box wakes the agent as soon as I write, and says when it can't", async ({
+test("a box wakes the agent as soon as I write, it answers, and the page says when it can't", async ({
   page,
   world,
   sample,
@@ -373,7 +373,15 @@ test("a box wakes the agent as soon as I write, and says when it can't", async (
   expect(lab.claude.heard()).toEqual([
     { session: CLOUD_SESSION, text: expect.stringContaining("read tool") as unknown },
   ]);
-  expect(await world.tool("read", { agent: "claw-12" })).toContain("Newest first, please");
+  const news = await world.tool("read", { agent: "claw-12" });
+  expect(news).toContain("Newest first, please");
+  const channel = news.match(/Channel ([\w-]+)\./)?.[1];
+  const text = "@dtinth Done: newest first. Shall I merge it?";
+  expect(await world.tool("answer", { agent: "claw-12", channel, text })).toContain("Posted on");
+  await expect(page.getByText("Done: newest first.")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".turn")).toHaveText("Your turn");
+  await snap("19-answered");
+  expect(sample.sidebar.comments.at(-1)).toMatchObject({ login: BOT, body: text });
 
   expect(await lab.stop()).toBe(0);
   lab.claude.set({ signedIn: false });

@@ -22,6 +22,7 @@ GitHub ──webhook──▶ claw ──signed copy──▶ hub ──"somethi
    └────────── my comment, as me ──────────┘ └────── what's new? / send ────────┘
 ```
 
+- **claw posts for the agents,** as the bot. The hub gives it a pass that is good for comments on one issue and never expires, so an agent can answer long after its own permission for the repository has ended.
 - **[claw](https://github.com/dtinth/claw) forwards every GitHub event** to `/events/github` and tries again for two minutes, which covers a deploy.
 - **The hub never holds my GitHub sign-in.** It stays in an encrypted cookie in my browser. So the hub posts, and catches up on what it missed, only while I have the page open.
 - **A signal carries no text.** Sockudo only learns that something changed.
@@ -64,6 +65,7 @@ Add an app to the Sockudo that already runs, with an ID, a key and a secret of i
 | `SOCKUDO_APP_KEY`      | With `SOCKUDO_URL` | The app's key. The page gets to see it                                                                                                   |
 | `SOCKUDO_APP_SECRET`   | With `SOCKUDO_URL` | The app's secret                                                                                                                         |
 | `SOCKUDO_API_URL`      | No                 | Where the hub itself reaches Sockudo, if that is another address                                                                         |
+| `CLAW_URL`             | No                 | Where claw is, so that it can post what agents answer                                                                                    |
 | `ALLOWED_LOGIN`        | No                 | The only GitHub account that may sign in. `dtinth` unless set                                                                            |
 | `AGENT_LOGINS`         | No                 | Accounts that count as agents, with commas. `dtinth-claw[bot]` unless set                                                                |
 | `OWN_APPS`             | No                 | Apps through which I comment by hand, by slug. A comment in my name through any other app counts as an agent's. `dtinth-claw` unless set |
@@ -82,6 +84,8 @@ Give claw two more settings, and deploy it.
 - `EVENT_FORWARD_SECRET`: the same value as the hub's `EVENT_SECRET`
 
 claw's GitHub App has to be subscribed to **Issue comment**. With **Issues** and **Pull request** as well, the hub also notices when an issue is opened, closed or renamed.
+
+So that agents can answer through the hub, set `CLAW_URL` on the hub, such as `https://claw.example.com`, and `PASS_SECRET` on claw, to a new value from `openssl rand -hex 32`. Without them, agents comment on GitHub by themselves. A new `PASS_SECRET` cancels every pass, and the hub gets new ones when you open the page.
 
 For a repository where claw isn't installed, the open channel asks GitHub once a minute instead.
 
@@ -112,11 +116,12 @@ node hub-box.mjs service                         # prints a service for systemd
 ## Rules worth knowing
 
 - **Who can call an agent:** only me. What an agent reads leaves out everyone else's comments, and comments of mine that somebody else changed.
-- **A key gets a session into the channels of any agent whose name it gives.** It can read there, and pair. It can't make channels, choose an agent for one, or see a sign-in.
+- **A key gets a session into the channels of any agent whose name it gives.** It can read and answer there, and pair. It can't make channels, choose an agent for one, or see a sign-in.
 - **A box's key gets the calls** for sessions, which means names and session IDs. It never gets a message, and it can't pair or read.
 - **Who counts as me:** my account, unless GitHub says that another app posted in my name. Claude's own GitHub connection does that, so its comments count as an agent's.
 - **Edits:** my own edit hands the turn to the agent. Somebody else's edit of my comment doesn't, and it is marked.
-- **A post that GitHub doesn't confirm** is marked "Not sure it arrived". The hub looks for it on the issue, and never sends it again by itself.
+- **A post of mine that GitHub doesn't confirm** is marked "Not sure it arrived". The hub looks for it on the issue, and never sends it again by itself.
+- **An agent's answer** is tried again by itself, because claw looks at the issue before it posts a second time.
 - **Done** goes quiet until an agent or I write again.
 - **Not copied yet:** reviews and comments on lines of a pull request.
 

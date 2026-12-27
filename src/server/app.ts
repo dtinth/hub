@@ -14,7 +14,7 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { isAgentName } from "../shared/agents.ts";
-import { parseThreadRef, shorten } from "../shared/text.ts";
+import { MAX_COMMENT_LENGTH, parseThreadRef, shorten } from "../shared/text.ts";
 import type { BoxAnswer } from "../shared/calls.ts";
 import type { ErrorView, KeyView, MeView, NewKeyView } from "../shared/types.ts";
 import type { Config } from "./config.ts";
@@ -54,19 +54,21 @@ type HubContext = Context<Env>;
 /** GitHub's own limit for an event. */
 const MAX_EVENT_BYTES = 25 * 1024 * 1024;
 const MAX_API_BYTES = 1024 * 1024;
-/** GitHub's own limit for a comment. */
-const MAX_COMMENT_LENGTH = 65_536;
 /** Opening the page catches up on channels that nobody has looked at for this long. */
 const CATCH_UP_AGE_MS = 5 * 60_000;
 
 /** A problem that the page can show as it is. */
 class Problem extends Error {
+  readonly status: 400 | 401 | 403 | 404 | 409 | 422 | 500;
+  readonly code: ErrorView["code"] | undefined;
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 422 | 500,
+    status: 400 | 401 | 403 | 404 | 409 | 422 | 500,
     message: string,
-    readonly code?: ErrorView["code"],
+    code?: ErrorView["code"],
   ) {
     super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -156,7 +158,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
       });
     }
     const message: unknown = await c.req.json().catch(() => null);
-    const { status, body } = answerMcp({ store, onChange: () => signal.changed() }, message);
+    const { status, body } = await answerMcp(
+      { store, courier, me: config.allowedLogin, onChange: () => signal.changed() },
+      message,
+    );
     return body === null ? c.body(null, status) : c.json(body, status);
   });
   app.all("/mcp", (c) => c.json({ error: "Only POST works here." }, 405, { allow: "POST" }));
@@ -315,6 +320,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
   api.post("/catch-up", async (c) => {
     const { token } = c.get("session");
     courier.postWaiting(token);
+    void courier.getPasses(token);
     await courier.catchUp(token, CATCH_UP_AGE_MS);
     return c.json({});
   });
@@ -361,6 +367,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         );
       }
       store.setAgent(id, agent);
+      if (agent !== null) void courier.getPass(id, c.get("session").token);
     }
     if (body["status"] === "open" || body["status"] === "done") store.setStatus(id, body["status"]);
     signal.changed();

@@ -21,8 +21,10 @@ import type {
 } from "../shared/types.ts";
 import type { Place } from "../shared/agents.ts";
 import type { BoxReport, Call } from "../shared/calls.ts";
+import { passForFile } from "./claw.ts";
 import { type Db, transaction } from "./db.ts";
 import { Doorbell, type Paired } from "./doorbell.ts";
+import { Secret } from "./secret.ts";
 import { oneOf } from "./unknown.ts";
 
 export interface ThreadInfo {
@@ -104,6 +106,8 @@ export interface AgentChannel {
   lines: AgentLine[];
   /** How many earlier lines were left out. */
   earlier: number;
+  /** Whether the agent can answer through the hub. */
+  canAnswer: boolean;
   /** How many comments were left out because others wrote them, or may have changed them. */
   hidden: number;
 }
@@ -124,10 +128,14 @@ const mayBecome = (next: OutboxState) => `state IN ${inList(statesBefore(next))}
 const CLOCK_SLACK_MS = 2 * 60_000;
 const MESSAGES_SHOWN = 300;
 const OTHER_SHOWN = 50;
+const SAME_ANSWER_MS = 10 * 60_000;
 /** What an agent gets to see from before the news, to know what it is about. */
 const CONTEXT_LINES = 6;
 const OTHER_KEPT_MS = 30 * 24 * 60 * 60_000;
 const SENT_KEPT_MS = 30 * 24 * 60 * 60_000;
+
+const SELECT_TARGET = `SELECT c.id, c.thread_id, c.read_upto, t.repo, t.number, t.synced_at
+  FROM channels c JOIN threads t ON t.id = c.thread_id`;
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
 const time = (value: unknown) => (value === null || value === undefined ? null : Number(value));
@@ -199,7 +207,6 @@ export class Store {
         .run(threadId, message.externalId);
     }
     if (waiting) {
-      // The turn moved when the message was saved, so this copy changes nothing.
       this.#markSent(waiting, message);
       return { change: "own", callsAgent: false };
     }
@@ -402,8 +409,11 @@ export class Store {
   // ── What this person sends ──────────────────────────────────────────────────────────────────
 
   /**
-   * Saves a message before anyone tries to post it, and moves the turn right away. `id` comes from
-   * the sender, so sending the same one again after a lost answer saves nothing twice.
+   * Saves a message before anyone tries to post it. `id` comes from the sender, so sending the same
+   * one again after a lost answer saves nothing twice.
+   *
+   * This person's message moves the turn right away. An agent's moves it once it is on GitHub, so
+   * that nobody is told of an answer that GitHub then refuses.
    */
   enqueue(
     channelId: string,
@@ -423,6 +433,7 @@ export class Store {
            VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
         )
         .run(id, channelId, sender.kind, sender.name, body, now);
+      if (sender.kind === "agent") return "saved";
       const message = { authorKind: sender.kind, body };
       if (this.#moveTurn(channelId, message, wholeSecond(now), true)) this.doorbell.ring(channelId);
       return "saved";
@@ -445,7 +456,7 @@ export class Store {
     transaction(this.#db, () => {
       const row = this.#db
         .prepare(
-          `SELECT o.id, o.state, o.created_at, c.id AS channel_id, c.thread_id
+          `SELECT o.id, o.state, o.sender_kind, o.body, o.created_at, c.id AS channel_id, c.thread_id
            FROM outbox o JOIN channels c ON c.id = o.channel_id WHERE o.id = ?`,
         )
         .get(id);
@@ -478,13 +489,13 @@ export class Store {
       .run(state, error, id);
   }
 
-  /** Puts a message back in line after this person asked to send it again. */
-  requeue(id: string): boolean {
+  /** Puts a message back in line, with the reason if it has to wait there. */
+  requeue(id: string, error: string | null = null): boolean {
     const result = this.#db
       .prepare(
-        `UPDATE outbox SET state = 'queued', error = NULL WHERE id = ? AND ${mayBecome("queued")}`,
+        `UPDATE outbox SET state = 'queued', error = ? WHERE id = ? AND ${mayBecome("queued")}`,
       )
-      .run(id);
+      .run(error, id);
     return Number(result.changes) === 1;
   }
 
@@ -528,6 +539,28 @@ export class Store {
       .map(toOutboxRow);
   }
 
+  /** What agents wrote that may not be on GitHub yet, oldest first. */
+  answersOnTheWay(): OutboxRow[] {
+    return this.#db
+      .prepare(
+        `SELECT * FROM outbox WHERE state IN ('queued', 'unsure') AND sender_kind = 'agent'
+         ORDER BY created_at, rowid`,
+      )
+      .all()
+      .map(toOutboxRow);
+  }
+
+  /** The same words from the same agent a moment ago, which a session sends when it lost the answer. */
+  sameAnswer(channelId: string, name: string, body: string): OutboxRow | null {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM outbox WHERE channel_id = ? AND sender_kind = 'agent' AND sender = ?
+           AND state <> 'failed' AND created_at > ? ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all(channelId, name, this.#now() - SAME_ANSWER_MS);
+    return rows.map(toOutboxRow).find((row) => sameText(row.body, body)) ?? null;
+  }
+
   /** Whether another message already stands for this comment. */
   isClaimed(channelId: string, externalId: string, exceptId: string): boolean {
     return (
@@ -569,6 +602,12 @@ export class Store {
            AND (SELECT agent_saw FROM outbox WHERE id = ?) = 1`,
       )
       .run(message.externalId, String(row["channel_id"]), String(row["id"]));
+    if (row["sender_kind"] === "agent") {
+      if (row["state"] === "sent") return;
+      const answer = { authorKind: "agent", body: String(row["body"]) } as const;
+      this.#moveTurn(String(row["channel_id"]), answer, message.createdAt, true);
+      return;
+    }
     // The turn was stamped with the hub's clock. GitHub's is the one that the next event uses.
     this.#db
       .prepare("UPDATE channels SET turn_at = ? WHERE id = ? AND turn_at = ?")
@@ -646,6 +685,39 @@ export class Store {
     });
   }
 
+  // ── Passes from claw ────────────────────────────────────────────────────────────────────────
+
+  pass(channelId: string): Secret | null {
+    const row = this.#db.prepare("SELECT pass FROM channels WHERE id = ?").get(channelId);
+    const pass = text(row?.["pass"]);
+    return pass === null ? null : new Secret(pass);
+  }
+
+  /** Channels whose agent can't answer through the hub yet. */
+  withoutPass(): ChannelTarget[] {
+    return this.#db
+      .prepare(`${SELECT_TARGET} WHERE c.agent_id IS NOT NULL AND c.pass IS NULL`)
+      .all()
+      .map(toTarget);
+  }
+
+  savePass(channelId: string, pass: Secret): void {
+    this.#db
+      .prepare("UPDATE channels SET pass = ?, pass_problem = NULL WHERE id = ?")
+      .run(passForFile(pass), channelId);
+  }
+
+  /** claw gave no pass, or no longer takes this one. True if that is news. */
+  dropPass(channelId: string, problem: string): boolean {
+    const result = this.#db
+      .prepare(
+        `UPDATE channels SET pass = NULL, pass_problem = ?1
+         WHERE id = ?2 AND (pass IS NOT NULL OR pass_problem IS NOT ?1)`,
+      )
+      .run(problem, channelId);
+    return Number(result.changes) === 1;
+  }
+
   pairAgent(name: string, place: Place, sessionId: string): Paired {
     return transaction(this.#db, () => this.doorbell.pair(name, place, sessionId));
   }
@@ -677,7 +749,7 @@ export class Store {
       const agentId = Number(agent["id"]);
       const channels = this.#db
         .prepare(
-          `SELECT c.id, c.status, t.id AS thread_id, t.repo, t.number, t.url
+          `SELECT c.id, c.status, c.pass, t.id AS thread_id, t.repo, t.number, t.url
            FROM channels c JOIN threads t ON t.id = c.thread_id
            WHERE c.agent_id = ? AND (? IS NULL OR c.id = ?) ORDER BY c.turn_at DESC, c.id`,
         )
@@ -687,6 +759,18 @@ export class Store {
       if (channelId === undefined) this.doorbell.noteRead(agentId);
       return channels;
     });
+  }
+
+  /** One of the channels that this person gave to a paired agent, or null. */
+  channelOfAgent(name: string, channelId: string): { url: string; canAnswer: boolean } | null {
+    const row = this.#db
+      .prepare(
+        `SELECT t.url, c.pass FROM channels c JOIN threads t ON t.id = c.thread_id
+         JOIN agents a ON a.id = c.agent_id
+         WHERE c.id = ? AND a.name = ? AND a.place IS NOT NULL`,
+      )
+      .get(channelId, name);
+    return row ? { url: String(row["url"]), canAnswer: row["pass"] !== null } : null;
   }
 
   #markSeen(channelId: string): void {
@@ -747,6 +831,7 @@ export class Store {
       number: Number(channel["number"]),
       url: String(channel["url"]),
       done: channel["status"] === "done",
+      canAnswer: channel["pass"] !== null,
       lines: lines.slice(start),
       earlier: start,
       hidden: rows.length - trusted.length,
@@ -790,22 +875,13 @@ export class Store {
   }
 
   target(id: string): ChannelTarget | null {
-    const row = this.#db
-      .prepare(
-        `SELECT c.id, c.thread_id, c.read_upto, t.repo, t.number, t.synced_at
-         FROM channels c JOIN threads t ON t.id = c.thread_id WHERE c.id = ?`,
-      )
-      .get(id);
+    const row = this.#db.prepare(`${SELECT_TARGET} WHERE c.id = ?`).get(id);
     return row ? toTarget(row) : null;
   }
 
   openTargets(): ChannelTarget[] {
     return this.#db
-      .prepare(
-        `SELECT c.id, c.thread_id, c.read_upto, t.repo, t.number, t.synced_at
-         FROM channels c JOIN threads t ON t.id = c.thread_id WHERE c.status = 'open'
-         ORDER BY t.synced_at`,
-      )
+      .prepare(`${SELECT_TARGET} WHERE c.status = 'open' ORDER BY t.synced_at`)
       .all()
       .map(toTarget);
   }
@@ -864,11 +940,12 @@ export class Store {
   #summaries(id?: string): ChannelSummary[] {
     return this.#db
       .prepare(
-        `SELECT t.*, c.id AS channel_id, c.name, c.status, c.turn, c.turn_at,
+        `SELECT t.*, c.id AS channel_id, c.name, c.status, c.turn, c.turn_at, c.pass_problem,
            (SELECT a.name FROM agents a WHERE a.id = c.agent_id) AS agent,
            (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id AND m.id > c.read_upto
               AND m.deleted = 0 AND m.author_kind <> 'me') AS unread,
-           (SELECT COUNT(*) FROM outbox o WHERE o.channel_id = c.id AND o.state <> 'sent') AS unsent
+           (SELECT COUNT(*) FROM outbox o WHERE o.channel_id = c.id AND o.state <> 'sent'
+              AND (o.sender_kind = 'me' OR o.state = 'failed')) AS unsent
          FROM channels c JOIN threads t ON t.id = c.thread_id
          WHERE ? IS NULL OR c.id = ?
          ORDER BY MAX(COALESCE(t.last_activity_at, 0), COALESCE(c.turn_at, 0)) DESC, c.id`,
@@ -882,6 +959,7 @@ export class Store {
         unread: Number(row["unread"]),
         unsent: Number(row["unsent"]),
         agent: text(row["agent"]),
+        answerProblem: row["agent"] === null ? null : text(row["pass_problem"]),
         lastActivityAt:
           Math.max(time(row["last_activity_at"]) ?? 0, time(row["turn_at"]) ?? 0) || null,
         lastAuthor: text(row["last_author"]),

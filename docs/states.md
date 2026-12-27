@@ -10,6 +10,7 @@ stateDiagram-v2
   sending --> sent
   sending --> unsure
   sending --> failed
+  sending --> queued
   unsure --> sent
   unsure --> unsure
   unsure --> queued
@@ -25,7 +26,8 @@ stateDiagram-v2
 | `unsure`  | GitHub didn't answer, so the comment may be there | Not sure it arrived       |
 | `failed`  | GitHub refused it                                 | Not sent, with the reason |
 
-- **`unsure` to `queued`** happens only when a person asks, and only after the hub has looked for the comment on the issue.
+- **`unsure` to `queued`** happens to my own messages only when I ask, and only after the hub has looked for the comment on the issue. An agent's answer goes back in line by itself each minute, because claw looks before it posts again.
+- **`sending` to `queued`** happens when claw says that it posted nothing and wants a new pass. The hub gets one the next time I open the page.
 - **`sent` to `unsure`** corrects a mix-up between two messages with the same text.
 - **A restart** turns `sending` into `unsure`.
 

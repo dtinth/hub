@@ -29,7 +29,7 @@ Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/s
 1. **A correction becomes a check.** When a review or a bug finds a mistake, add the lint rule, type, database constraint or test that would have caught it, in the same pull request. Give a lint rule a message that says what to do instead.
 2. **Every feature has a row in `docs/feature-map.md`,** with the tests that prove it. `test/featureMap.test.ts` fails when a named test doesn't exist, or when a browser test has no row.
 3. **Save first, then act.** The store writes a message and its turn in one transaction before anyone posts or answers.
-4. **Nothing is sent twice by itself.** A post without an answer is `unsure`. Only a person sends it again.
+4. **Nothing is posted twice.** A post without an answer is `unsure`. Only a person sends their own message again. An agent's goes again by itself, but only through claw, which looks first.
 5. **Outbox states change through `src/shared/outbox.ts`, and wake-ups through `src/shared/wake.ts`.** Add a step there first.
 6. **Secrets are `Secret`.** Pass it on. Lint says which files may open one, and the browser tests look for secrets in the logs and the database.
 7. **Migrations only grow.** Never change an entry in `src/server/db.ts` that has shipped.
