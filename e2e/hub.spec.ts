@@ -442,7 +442,7 @@ test("a session on my computer pairs with a code, hears me at once, and answers"
   await page.getByLabel("Code").fill(code.toLowerCase());
   await page.getByRole("button", { name: "Next" }).click();
   await expect(page.getByText("/home/dtinth/w/hub")).toBeVisible();
-  await page.getByLabel("Channel").selectOption("claw sidebar");
+  await page.getByRole("combobox", { name: /^Channel/ }).selectOption("claw sidebar");
   await expect(page.getByLabel("The session's name in the hub")).toHaveValue("claw-12");
   await snap("23-approve-session");
   await expectNoSidewaysScroll(page);
