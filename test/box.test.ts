@@ -296,6 +296,22 @@ describe("what the page says", () => {
     heardAt: null,
   } as const;
   const docs: AgentView = { name: "docs", paired, wake: null, readAt: null };
+
+  test("whether a session with the mod is there", () => {
+    const waiting = { state: "waiting", at: now, problem: null } as const;
+    const listening = { ...docs, paired: { ...paired, withMod: true, heardAt: now } };
+    expect(agentStatus(listening, [], now)).toEqual({
+      text: "on homelab, listening",
+      stuck: false,
+    });
+    expect(agentStatus({ ...listening, wake: waiting }, [], now).stuck).toBe(false);
+    const away = { ...docs, wake: waiting, paired: { ...paired, withMod: true, heardAt: 0 } };
+    expect(agentStatus(away, [], now)).toEqual({
+      text: "can't be woken, because its session on homelab isn't running",
+      stuck: true,
+    });
+  });
+
   const lab: BoxView = {
     id: 1,
     name: "Home lab",

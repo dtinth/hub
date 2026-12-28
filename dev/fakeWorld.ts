@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, type ServerType } from "@hono/node-server";
+import { Secret } from "../src/server/secret.ts";
+import { sealSession } from "../src/server/session.ts";
 import { type FakeEvent, FakeGitHub, type FakeIssue, signEvent } from "./fakeGitHub.ts";
 import { FakeClaw } from "./fakeClaw.ts";
 import { FakeSockudo } from "./fakeSockudo.ts";
@@ -127,6 +129,18 @@ export class FakeWorld {
       SOCKUDO_APP_SECRET: this.sockudo.secret,
       ...Object.fromEntries(this.keys.map((key, index) => [`key ${index + 1}`, key])),
     }).flatMap(([name, value]) => (text.includes(value) ? [name] : []));
+  }
+
+  /** Signs in without a browser. Returns what asks the hub in this person's name. */
+  async signIn(): Promise<(method: string, path: string, body?: unknown) => Promise<Response>> {
+    const session = { login: "dtinth", token: new Secret(this.github.token) };
+    const cookie = `hub_session=${await sealSession(session, new Secret(SESSION_SECRET))}`;
+    return (method, path, body) =>
+      fetch(`${this.url}/api${path}`, {
+        method,
+        headers: { cookie, "x-hub": "1", "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
   }
 
   /** Uses a tool of the connector, as a session does. */
