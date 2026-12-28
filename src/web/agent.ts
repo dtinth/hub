@@ -1,5 +1,6 @@
 /** What the page says about agents and boxes, in a few words. */
 import { BOX_OFF_AFTER_MS } from "../shared/calls.ts";
+import { LISTENING_FOR_MS } from "../shared/sessions.ts";
 import type { AgentView, BoxView } from "../shared/types.ts";
 import type { WakeState } from "../shared/wake.ts";
 import { since } from "./time.ts";
@@ -12,6 +13,8 @@ export interface Status {
 
 /** Say so this long before a sign-in ends, because only this person can renew it. */
 const SOON_MS = 7 * 24 * 60 * 60_000;
+/** The page's own news may be a minute old. */
+const LISTENING_SHOWN_MS = LISTENING_FOR_MS + 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 
 /** How a box is. Null means that all is well, and there is nothing to say. */
@@ -29,10 +32,15 @@ export function boxTrouble(box: BoxView, now: number): Status | null {
   return null;
 }
 
+/** Whether the session has the mod and gets its messages by itself right now. */
+export function isListening({ paired }: AgentView, now: number): boolean {
+  return paired !== null && paired.heardAt !== null && now - paired.heardAt < LISTENING_SHOWN_MS;
+}
+
 /** Why no call can get to this agent's session right now, or null when one can. */
 function outOfReach(agent: AgentView, boxes: BoxView[], now: number): string | null {
   const { paired } = agent;
-  if (!paired) return null;
+  if (!paired || isListening(agent, now)) return null;
   const candidates = boxes.filter((box) =>
     paired.place === "cloud" ? box.cloud : box.host === paired.box,
   );
@@ -40,6 +48,7 @@ function outOfReach(agent: AgentView, boxes: BoxView[], now: number): string | n
   if (troubles.some(({ trouble }) => !trouble?.stuck)) return null;
   const [first] = troubles;
   if (first) return `${first.box.name} is ${first.trouble?.text}`;
+  if (paired.withMod) return `its session on ${paired.box} isn't running`;
   return paired.place === "cloud"
     ? "no box wakes cloud sessions yet"
     : `the hub doesn't know the box ${paired.box}`;
@@ -57,7 +66,11 @@ export function agentStatus(agent: AgentView, boxes: BoxView[], now: number): St
     ringing: ", waking up",
     rung: `, woken ${since(wake?.at ?? now, now)}`,
     failed: ", couldn't be woken",
-    read: readAt === null ? "" : `, looked in ${since(readAt, now)}`,
+    read: isListening(agent, now)
+      ? ", listening"
+      : readAt === null
+        ? ""
+        : `, looked in ${since(readAt, now)}`,
   };
   return { text: where + words[state], stuck: state === "failed" };
 }

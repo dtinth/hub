@@ -451,7 +451,7 @@ describe("setting it up", () => {
       return createHub("https://hub.test", "hub_x").ask(report);
     };
     await expect(ask(new TypeError("fetch failed"))).rejects.toThrow("isn't answering");
-    await expect(ask(new Response("{}", { status: 401 }))).rejects.toThrow("doesn't know this key");
+    await expect(ask(new Response("{}", { status: 401 }))).rejects.toThrow("doesn't know this box");
     await expect(ask(new Response("", { status: 503 }))).rejects.toThrow("503");
     await expect(ask(new Response("<html>"))).rejects.toThrow("other than the hub");
     answers.mockRestore();

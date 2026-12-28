@@ -5,6 +5,11 @@ export function isAgentName(value: string): boolean {
   return /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(value);
 }
 
+/** Helps while this person types one. */
+export function toAgentName(typed: string): string {
+  return typed.toLowerCase().replace(/[\s_]/g, "-");
+}
+
 /** A name to start from, such as `claw-12` for `dtinth/claw#12`. */
 export function suggestAgentName(repo: string, number: number): string {
   const name = (repo.split("/")[1] ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-");

@@ -1,4 +1,5 @@
 /** A whole hub around a fake GitHub, with a clock that only the test moves. */
+import type { PairingOffer } from "../src/shared/sessions.ts";
 import { FakeGitHub, type FakeEvent, signEvent } from "../dev/fakeGitHub.ts";
 import { FakeClaw } from "../dev/fakeClaw.ts";
 import { createClaw } from "../src/server/claw.ts";
@@ -6,6 +7,7 @@ import { createApp } from "../src/server/app.ts";
 import { type Config, loadConfig } from "../src/server/config.ts";
 import { Courier } from "../src/server/courier.ts";
 import { type Db, openDb } from "../src/server/db.ts";
+import { Line } from "../src/server/line.ts";
 import { createGitHubApi } from "../src/server/github.ts";
 import { Secret } from "../src/server/secret.ts";
 import { sealSession } from "../src/server/session.ts";
@@ -48,6 +50,9 @@ export class World {
   /** Whether the hub is told where claw is. */
   knowsClaw = false;
   courier!: Courier;
+  line = new Line();
+  /** How long the hub holds a session's question open. */
+  holdMs = 0;
   app!: ReturnType<typeof createApp>;
   /** What the hub does while it waits before it looks at the issue again. */
   whileWaiting: () => void = () => {};
@@ -66,12 +71,18 @@ export class World {
         this.boxSignals += 1;
       },
     };
+    this.line.close();
+    const line = new Line();
+    this.line = line;
     const log = (message: string) => void this.logs.push(message);
     const github = createGitHubApi(testConfig, { fetch: this.github.fetch });
     this.store = new Store(this.db, {
       me: "dtinth",
       now: () => this.now,
-      onCall: () => signal.calling(),
+      onCall: () => {
+        line.ring();
+        signal.calling();
+      },
     });
     this.store.recoverAfterRestart();
     this.courier = new Courier({
@@ -91,6 +102,8 @@ export class World {
       github,
       signal,
       courier: this.courier,
+      line,
+      holdMs: this.holdMs,
       log,
     });
   }
@@ -157,8 +170,11 @@ export class World {
 
   /** Adds a box, as the page does. */
   async addBox(name: string): Promise<string> {
-    const answer = await this.call("POST", "/keys", { kind: "box", name });
-    return ((await answer.json()) as { key: string }).key;
+    const body = JSON.stringify({ kind: "box", box: "homelab" });
+    const asked = await this.app.request("/session/ask", { method: "POST", body });
+    const { code, token } = (await asked.json()) as PairingOffer;
+    await this.call("POST", `/pairings/${code}`, { name });
+    return token;
   }
 
   async askAsBox(key: string, report: unknown, headers = {}): Promise<Response> {

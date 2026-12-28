@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { Place } from "../shared/agents.ts";
 import { BOX_OFF_AFTER_MS, type BoxReport, type Call, type Done } from "../shared/calls.ts";
+import { LISTENING_FOR_MS } from "../shared/sessions.ts";
 import type { AgentView, BoxView, KeyView } from "../shared/types.ts";
 import { WAKE_STATES, type WakeState, wakeStatesBefore } from "../shared/wake.ts";
 import type { Db } from "./db.ts";
@@ -44,7 +45,12 @@ export interface Handed {
 }
 
 /** A call before its text is put together. */
-export type TakenCall = Omit<Call, "text"> & { agentId: number };
+export type TakenCall = Omit<Call, "text"> & { agentId: number; withMod: boolean };
+
+const CALL_COLUMNS = `RETURNING id, agent_id, session_id,
+  (SELECT name FROM agents WHERE id = agent_id) AS agent,
+  (SELECT place FROM agents WHERE id = agent_id) AS place,
+  (SELECT token_hash IS NOT NULL FROM agents WHERE id = agent_id) AS with_mod`;
 
 export interface Paired {
   /** True when another session had this name until now. */
@@ -89,11 +95,13 @@ export class Doorbell {
     const before = this.#db.prepare("SELECT session_id FROM agents WHERE id = ?").get(id)!;
     this.#db
       .prepare(
-        `UPDATE agents SET place = ?, box = ?, session_id = ?,
-           paired_at = CASE WHEN session_id IS ? THEN paired_at ELSE ? END
-         WHERE id = ?`,
+        `UPDATE agents SET place = ?1, box = ?2, session_id = ?3,
+           paired_at = CASE WHEN session_id IS ?3 THEN paired_at ELSE ?4 END,
+           token_hash = CASE WHEN session_id IS ?3 THEN token_hash END,
+           heard_at = CASE WHEN session_id IS ?3 THEN heard_at END
+         WHERE id = ?5`,
       )
-      .run(place.kind, place.kind === "box" ? place.box : null, sessionId, sessionId, now, id);
+      .run(place.kind, place.kind === "box" ? place.box : null, sessionId, now, id);
     this.#db
       .prepare(`UPDATE wakes SET not_before = ?, attempts = 0, problem = NULL
          WHERE agent_id = ? AND state = 'waiting'`)
@@ -105,11 +113,96 @@ export class Doorbell {
   unpair(name: string): boolean {
     const result = this.#db
       .prepare(
-        `UPDATE agents SET place = NULL, box = NULL, session_id = NULL, paired_at = NULL
+        `UPDATE agents SET place = NULL, box = NULL, session_id = NULL, paired_at = NULL,
+           token_hash = NULL, heard_at = NULL
          WHERE name = ? AND place IS NOT NULL`,
       )
       .run(name);
     return Number(result.changes) === 1;
+  }
+
+  // ── Sessions with the mod ───────────────────────────────────────────────────────────────────
+
+  /** Puts a session behind a name and lets it in with its own token. Another name it had is free. */
+  pairWithToken(name: string, box: string, sessionId: string, hash: string): Paired {
+    this.#db
+      .prepare(
+        `UPDATE agents SET place = NULL, box = NULL, session_id = NULL, paired_at = NULL,
+           token_hash = NULL, heard_at = NULL
+         WHERE session_id = ? AND token_hash IS NOT NULL AND name <> ?`,
+      )
+      .run(sessionId, name);
+    const paired = this.pair(name, { kind: "box", box }, sessionId);
+    this.#db.prepare("UPDATE agents SET token_hash = ? WHERE name = ?").run(hash, name);
+    return paired;
+  }
+
+  agentWithToken(hash: string): { id: number; name: string } | null {
+    const row = this.#db.prepare("SELECT id, name FROM agents WHERE token_hash = ?").get(hash);
+    return row ? { id: Number(row["id"]), name: String(row["name"]) } : null;
+  }
+
+  /** The session listens, maybe under a new ID since `/clear`. True if the page has to know. */
+  noteListening(agentId: number, sessionId: string): boolean {
+    const now = this.#now();
+    const before = this.#db
+      .prepare("SELECT session_id, heard_at FROM agents WHERE id = ?")
+      .get(agentId);
+    this.#db
+      .prepare("UPDATE agents SET session_id = ?, heard_at = ? WHERE id = ?")
+      .run(sessionId, now, agentId);
+    return (time(before?.["heard_at"]) ?? 0) < now - LISTENING_FOR_MS;
+  }
+
+  /** The session has hung up, so the program on its box may start it again at once. */
+  noteGone(hash: string): void {
+    this.#db.prepare("UPDATE agents SET heard_at = 0 WHERE token_hash = ?").run(hash);
+  }
+
+  /**
+   * Hands a session its own call. It listens by itself, so no box took one for it. A call that it
+   * took and doesn't mention any more got lost on the way, and is handed out again.
+   */
+  takeOwnCall(agentId: number, holding: string | null, ready: boolean): TakenCall | null {
+    const now = this.#now();
+    const open = this.#db
+      .prepare("SELECT id FROM wakes WHERE agent_id = ? AND state = 'ringing' AND taken_by IS NULL")
+      .all(agentId)
+      .map((row) => String(row["id"]));
+    for (const id of open) {
+      if (id === holding) {
+        this.#db.prepare("UPDATE wakes SET changed_at = ? WHERE id = ?").run(now, id);
+      } else {
+        this.#waitAgain(id, now, null);
+      }
+    }
+    if (!ready || holding !== null) return null;
+    const row = this.#db
+      .prepare(
+        `UPDATE wakes SET state = 'ringing', problem = NULL, changed_at = ?, taken_by = NULL,
+           session_id = (SELECT session_id FROM agents WHERE id = agent_id)
+         WHERE ${mayBecome("ringing")} AND agent_id = ? ${CALL_COLUMNS}`,
+      )
+      .get(now, agentId);
+    return row ? toTakenCall(row) : null;
+  }
+
+  /** Takes down how a session's own call went. False if the call has moved on. */
+  noteOwnOutcome(agentId: number, done: Done): boolean {
+    const row = this.#db
+      .prepare(
+        "SELECT 1 FROM wakes WHERE id = ? AND agent_id = ? AND state = 'ringing' AND taken_by IS NULL",
+      )
+      .get(done.id, agentId);
+    if (!row) return false;
+    if (done.result === "rung") {
+      this.#noteHeard(done.id);
+      this.#finish(done.id, "rung", null);
+    } else {
+      // The session says when it is ready again, so nothing here has to wait or give up.
+      this.#waitAgain(done.id, this.#now(), done.problem);
+    }
+    return true;
   }
 
   // ── Calls ───────────────────────────────────────────────────────────────────────────────────
@@ -134,7 +227,8 @@ export class Doorbell {
   }
 
   /**
-   * Hands a box the calls for its own sessions, and for those in the cloud if it wakes them. The
+   * Hands a box the calls for its own sessions, and for those in the cloud if it wakes them. A
+   * session that listens by itself needs no box, and two ways to it would bring a message twice. The
    * box has to say how each one went, or it goes to whoever asks next.
    */
   takeCalls(boxId: number, box: Pick<BoxReport, "host" | "cloud">): TakenCall[] {
@@ -148,19 +242,12 @@ export class Doorbell {
         `UPDATE wakes SET state = 'ringing', changed_at = ?, attempts = attempts + 1, taken_by = ?,
            session_id = (SELECT session_id FROM agents WHERE id = agent_id)
          WHERE ${mayBecome("ringing")} AND not_before <= ? AND agent_id IN
-           (SELECT id FROM agents WHERE (place = 'box' AND box = ?) OR (place = 'cloud' AND ?))
-         RETURNING id, agent_id, session_id,
-           (SELECT name FROM agents WHERE id = agent_id) AS agent,
-           (SELECT place FROM agents WHERE id = agent_id) AS place`,
+           (SELECT id FROM agents WHERE (place = 'cloud' AND ?) OR
+             (place = 'box' AND box = ? AND COALESCE(heard_at, 0) < ?))
+         ${CALL_COLUMNS}`,
       )
-      .all(now, boxId, now, box.host, box.cloud ? 1 : 0)
-      .map((row) => ({
-        id: String(row["id"]),
-        agentId: Number(row["agent_id"]),
-        agent: String(row["agent"]),
-        place: oneOf(row["place"], ["cloud", "box"]),
-        session: String(row["session_id"]),
-      }));
+      .all(now, boxId, now, box.cloud ? 1 : 0, box.host, now - LISTENING_FOR_MS)
+      .map(toTakenCall);
   }
 
   /** Takes down what a call brings, for when the session has it. */
@@ -320,13 +407,19 @@ export class Doorbell {
   /** Makes a key, or returns null when the name is taken. Nobody can read the key again later. */
   createKey(kind: KeyView["kind"], name: string): { id: number; key: Secret } | null {
     const key = newKey();
+    const id = this.addKey(kind, name, hashKey(key));
+    return id === null ? null : { id, key };
+  }
+
+  /** Lets in whoever has the key with this hash. Null when the name is taken. */
+  addKey(kind: KeyView["kind"], name: string, hash: string): number | null {
     const row = this.#db
       .prepare(
         `INSERT INTO keys (kind, name, hash, created_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (kind, name) DO NOTHING RETURNING id`,
       )
-      .get(kind, name, hashKey(key), this.#now());
-    return row ? { id: Number(row["id"]), key } : null;
+      .get(kind, name, hash, this.#now());
+    return row ? Number(row["id"]) : null;
   }
 
   /** The key's entry, if it is one of this kind that hasn't been removed. */
@@ -351,6 +444,17 @@ export class Doorbell {
   }
 }
 
+function toTakenCall(row: Row): TakenCall {
+  return {
+    id: String(row["id"]),
+    agentId: Number(row["agent_id"]),
+    agent: String(row["agent"]),
+    place: oneOf(row["place"], ["cloud", "box"]),
+    session: String(row["session_id"]),
+    withMod: row["with_mod"] === 1,
+  };
+}
+
 function toAgentView(row: Row): AgentView {
   return {
     name: String(row["name"]),
@@ -361,6 +465,8 @@ function toAgentView(row: Row): AgentView {
             place: oneOf(row["place"], ["cloud", "box"]),
             box: text(row["box"]),
             at: Number(row["paired_at"]),
+            withMod: row["token_hash"] !== null,
+            heardAt: time(row["heard_at"]),
           },
     wake:
       row["state"] === null

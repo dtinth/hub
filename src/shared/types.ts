@@ -43,7 +43,15 @@ export interface ChannelSummary {
 export interface AgentView {
   name: string;
   /** Null until a session has paired. `box` is set for a session on one of this person's boxes. */
-  paired: { place: "cloud" | "box"; box: string | null; at: number } | null;
+  paired: {
+    place: "cloud" | "box";
+    box: string | null;
+    at: number;
+    /** Whether the session gets its messages itself, with the mod. */
+    withMod: boolean;
+    /** When such a session last said that it listens. */
+    heardAt: number | null;
+  } | null;
   /** The latest call that this agent got. */
   wake: { state: WakeState; at: number; problem: string | null } | null;
   /** When it last read its channels. */
@@ -57,6 +65,15 @@ export interface KeyView {
   name: string;
   createdAt: number;
   lastUsedAt: number | null;
+}
+
+/** Something that waits for this person to approve its code. It says all of this about itself. */
+export interface PairingView {
+  code: string;
+  kind: "session" | "box";
+  box: string;
+  folder: string | null;
+  askedAt: number;
 }
 
 /** One of this person's computers, as the program there describes it. */

@@ -22,8 +22,9 @@ export function Connections() {
       <div className="connections-inner">
         <h1>Connections</h1>
         <p className="hint">
-          Keys don't expire, so your agents never have to sign in again. Remove one here to end it.
+          Nothing here expires, so your agents never have to sign in again. Remove one to end it.
         </p>
+        <LocalSessions />
         <ClaudeConnector keys={keys.filter((key) => key.kind === "connector")} />
         <Boxes keys={keys.filter((key) => key.kind === "box")} boxes={boxes} />
       </div>
@@ -31,10 +32,42 @@ export function Connections() {
   );
 }
 
+/** Each has its own pairing, so the channels show them, and there is no list here. */
+function LocalSessions() {
+  return (
+    <Section
+      title="Sessions on your computers"
+      about="A mod for Claude Code brings them your messages. Install it once on each computer."
+    >
+      <ol>
+        <li>
+          Install the mod:
+          <CopyBox text={INSTALL_MOD} />
+        </li>
+        <li>
+          In a session that you start or resume after that, type <code>/hub</code>. It shows a code
+          and a link to approve it. The mod looks for the hub at <code>https://hub.dt.in.th</code>.
+          To change that, use <code>/plugin</code>.
+        </li>
+      </ol>
+      <PageLink to="/pair" className="button">
+        Enter a code
+      </PageLink>
+    </Section>
+  );
+}
+
+const INSTALL_MOD =
+  "claude plugin marketplace add dtinth/hub && claude plugin install hub-channel@dtinth-hub";
+
 function ClaudeConnector({ keys }: { keys: KeyView[] }) {
   return (
-    <Section title="Claude" about="One connector lets all your sessions pair, read and answer.">
-      <Keys kind="connector" keys={keys} suggestion="Claude">
+    <Section
+      title="Sessions in the cloud"
+      about="One connector lets all of them pair, read and answer. A box below wakes them."
+    >
+      <KeyList keys={keys} />
+      <NewKey>
         <li>
           In Claude, open{" "}
           <a
@@ -55,7 +88,7 @@ function ClaudeConnector({ keys }: { keys: KeyView[] }) {
           <strong>Authorization: Bearer</strong>. If you only see request headers, add{" "}
           <code>authorization</code> with <code>Bearer</code>, a space and the key.
         </li>
-      </Keys>
+      </NewKey>
     </Section>
   );
 }
@@ -65,25 +98,31 @@ function Boxes({ keys, boxes }: { keys: KeyView[]; boxes: BoxView[] }) {
   return (
     <Section
       title="Your boxes"
-      about="A small program on an always-on computer wakes the sessions there, and those in the cloud."
+      about="A small program on an always-on computer wakes the sessions in the cloud, and those there that have stopped."
     >
-      <Keys kind="box" keys={keys} boxes={boxes} suggestion="Home lab">
-        <li>
-          On the box, sign in to Claude Code with <code>claude auth login</code>, if it isn't yet.
-        </li>
-        <li>
-          Get the program and set it up. It asks for the key:
-          <CopyBox text={`curl -fsSO ${origin}/hub-box.mjs && node hub-box.mjs setup ${origin}`} />
-        </li>
-        <li>
-          Try it. This page then says that the box is on:
-          <CopyBox text="node hub-box.mjs run" />
-        </li>
-        <li>
-          Keep it running, on Linux with systemd:
-          <CopyBox text={KEEP_RUNNING} />
-        </li>
-      </Keys>
+      <KeyList keys={keys} boxes={boxes} />
+      <details className="steps" open={keys.length === 0}>
+        <summary>Add a box</summary>
+        <ol>
+          <li>
+            On the box, sign in to Claude Code with <code>claude auth login</code>, if it isn't yet.
+          </li>
+          <li>
+            Get the program and set it up. It shows a code and a link to approve it:
+            <CopyBox
+              text={`curl -fsSO ${origin}/hub-box.mjs && node hub-box.mjs setup ${origin}`}
+            />
+          </li>
+          <li>
+            Try it. This page then says that the box is on:
+            <CopyBox text="node hub-box.mjs run" />
+          </li>
+          <li>
+            Keep it running, on Linux with systemd:
+            <CopyBox text={KEEP_RUNNING} />
+          </li>
+        </ol>
+      </details>
     </Section>
   );
 }
@@ -95,67 +134,60 @@ const KEEP_RUNNING = [
   "loginctl enable-linger",
 ].join(" && ");
 
-/** The keys of one kind, and a way to make another. `children` are the steps for a new one. */
-function Keys(props: {
-  kind: KeyView["kind"];
-  keys: KeyView[];
-  boxes?: BoxView[];
-  suggestion: string;
-  children: ReactNode;
-}) {
-  const { kind, keys, boxes, suggestion } = props;
+function KeyList({ keys, boxes }: { keys: KeyView[]; boxes?: BoxView[] }) {
+  if (keys.length === 0) return null;
+  return (
+    <ul className="keys">
+      {keys.map((key) => (
+        <KeyRow key={key.id} entry={key} box={boxes?.find(({ id }) => id === key.id) ?? null} />
+      ))}
+    </ul>
+  );
+}
+
+/** Makes a key and shows it once. `children` are the steps for it. */
+function NewKey({ children }: { children: ReactNode }) {
   const [made, setMade] = useState<NewKeyView | null>(null);
   const [name, setName] = useState("");
   const { busy, problem, run } = useAction();
   const submit = (event: FormEvent) => {
     event.preventDefault();
     run(async () => {
-      setMade(await createKey(kind, name.trim() || suggestion));
+      setMade(await createKey(name.trim() || "Claude"));
       setName("");
     });
   };
+  if (made) {
+    return (
+      <div className="new-key">
+        <p>
+          <strong>Copy the key now.</strong> The hub can't show it again.
+        </p>
+        <CopyBox text={made.key} label="Copy key" />
+        <ol>{children}</ol>
+        <button type="button" className="button small" onClick={() => setMade(null)}>
+          Done
+        </button>
+      </div>
+    );
+  }
   return (
     <>
-      {keys.length > 0 && (
-        <ul className="keys">
-          {keys.map((key) => (
-            <KeyRow
-              key={key.id}
-              entry={key}
-              box={boxes?.find(({ id }) => id === key.id) ?? null}
-              onRemoved={() => key.id === made?.id && setMade(null)}
-            />
-          ))}
-        </ul>
-      )}
-      {made ? (
-        <div className="new-key">
-          <p>
-            <strong>Copy the key now.</strong> The hub can't show it again.
-          </p>
-          <CopyBox text={made.key} label="Copy key" />
-          <ol>{props.children}</ol>
-          <button type="button" className="button small" onClick={() => setMade(null)}>
-            Done
-          </button>
-        </div>
-      ) : (
-        <form className="key-form" onSubmit={submit}>
-          <label>
-            {kind === "box" ? "Name of the new box" : "Name of the new key"}
-            <input
-              type="text"
-              maxLength={80}
-              placeholder={suggestion}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </label>
-          <button type="submit" className="button" disabled={busy}>
-            {kind === "box" ? "Add a box" : "Make a key"}
-          </button>
-        </form>
-      )}
+      <form className="key-form" onSubmit={submit}>
+        <label>
+          Name of the new key
+          <input
+            type="text"
+            maxLength={80}
+            placeholder="Claude"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <button type="submit" className="button" disabled={busy}>
+          Make a key
+        </button>
+      </form>
       {problem && (
         <p className="problem" role="alert">
           {problem}
@@ -188,16 +220,11 @@ function condition(entry: KeyView, box: BoxView | null, now: number): string {
     : `last used ${since(entry.lastUsedAt, now)}`;
 }
 
-function KeyRow(props: { entry: KeyView; box: BoxView | null; onRemoved: () => void }) {
-  const { entry, box, onRemoved } = props;
+function KeyRow({ entry, box }: { entry: KeyView; box: BoxView | null }) {
   const now = useNow();
   const [removing, setRemoving] = useState(false);
   const { busy, problem, run } = useAction();
-  const remove = () =>
-    run(async () => {
-      await removeKey(entry.id);
-      onRemoved();
-    });
+  const remove = () => run(() => removeKey(entry.id));
   return (
     <li>
       <span>

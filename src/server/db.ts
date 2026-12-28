@@ -151,6 +151,23 @@ const MIGRATIONS = [
   `
   ALTER TABLE wakes ADD COLUMN handed TEXT NOT NULL DEFAULT '{"messages":[],"outbox":[]}';
   `,
+  // Pairing by code. The hash is that of the token, which opens nothing until the code is approved.
+  `
+  CREATE TABLE pairings (
+    code TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('session', 'box')),
+    hash TEXT NOT NULL UNIQUE,
+    box TEXT NOT NULL,
+    session_id TEXT,
+    folder TEXT,
+    created_at INTEGER NOT NULL,
+    CHECK ((kind = 'session') = (session_id IS NOT NULL))
+  ) STRICT;
+  -- A session with the mod has a token of its own, and says so again and again that it listens.
+  ALTER TABLE agents ADD COLUMN token_hash TEXT CHECK (token_hash IS NULL OR place = 'box');
+  ALTER TABLE agents ADD COLUMN heard_at INTEGER;
+  CREATE UNIQUE INDEX agents_token ON agents (token_hash) WHERE token_hash IS NOT NULL;
+  `,
 ];
 
 export function openDb(path: string): Db {

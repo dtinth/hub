@@ -1,7 +1,7 @@
 /** The built program for the boxes in a process of its own, set up the way a person does it. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,21 +33,29 @@ export class FakeBox {
     return program;
   }
 
-  /** Runs setup and answers its questions. Returns its exit code. */
-  async setup(address: string, key: string): Promise<number | null> {
+  /** Runs setup, answers its question and has its code approved. Returns its exit code. */
+  async setup(address: string, approve: (code: string) => Promise<void>): Promise<number | null> {
     const program = this.#start(["setup", address]);
     const exited = once(program, "exit");
-    for (const [question, answer] of [
-      ["key", key],
-      ["in the cloud", ""],
-    ] as const) {
-      while (!this.output.includes(question) && program.exitCode === null) {
+    const says = async (words: RegExp): Promise<RegExpMatchArray | null> => {
+      for (;;) {
+        const found = this.output.match(words);
+        if (found || program.exitCode !== null) return found;
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      program.stdin?.write(`${answer}\n`);
-    }
+    };
+    await says(/in the cloud/);
+    program.stdin?.write("\n");
+    const code = (await says(/\/pair\/(\w+)/))?.[1];
+    if (code !== undefined) await approve(code);
     await exited;
     return program.exitCode;
+  }
+
+  /** The token that setup got. */
+  key(): string {
+    const text = readFileSync(join(this.#home, "hub-box", "settings.json"), "utf8");
+    return (JSON.parse(text) as { key: string }).key;
   }
 
   /** Who may read the settings, as in `600`. */

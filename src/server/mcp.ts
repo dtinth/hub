@@ -197,6 +197,21 @@ async function run(deps: McpDeps, method: string, params: Json): Promise<Json> {
   }
 }
 
+/** One of the tools, for a session with the mod. Its token says who it is, so it can't choose. */
+export async function useTool(
+  deps: McpDeps,
+  agent: string,
+  tool: "read" | "answer",
+  args: Json,
+): Promise<{ text: string; isError: boolean }> {
+  try {
+    return { text: await callTool(deps, tool, { ...args, agent }), isError: false };
+  } catch (error) {
+    if (!(error instanceof ToolError)) throw error;
+    return { text: error.message, isError: true };
+  }
+}
+
 const toolResult = (text: string, isError: boolean): Json => ({
   content: [{ type: "text", text }],
   isError,

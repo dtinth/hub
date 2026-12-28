@@ -1,6 +1,6 @@
 import { useStore } from "@nanostores/react";
 import { type RefObject, useState } from "react";
-import { isAgentName, suggestAgentName } from "../../shared/agents.ts";
+import { isAgentName, suggestAgentName, toAgentName } from "../../shared/agents.ts";
 import type { AgentView, ChannelSummary } from "../../shared/types.ts";
 import { agentStatus, pairingRequest } from "../agent.ts";
 import { useAction } from "../hooks/useAction.ts";
@@ -58,7 +58,7 @@ export function AgentDialog(props: {
             autoCorrect="off"
             spellCheck={false}
             value={name}
-            onChange={(event) => setTyped(event.target.value.toLowerCase().replace(/[\s_]/g, "-"))}
+            onChange={(event) => setTyped(toAgentName(event.target.value))}
           />
         </label>
         <datalist id="known-agents">
@@ -103,11 +103,15 @@ export function AgentDialog(props: {
               <PairedSession agent={agent} />
             ) : (
               <>
-                <p>Now paste this to the session that should be {agent.name}:</p>
+                <p>
+                  Is the session on your own computer? Type <code>/hub</code> there and open the
+                  link that it shows.
+                </p>
+                <p>Is it in the cloud? Paste this to it:</p>
                 <CopyBox text={pairingRequest(agent.name)} />
                 <p className="hint">
-                  The session needs the hub's connector. If you haven't added it to Claude yet, go
-                  to <PageLink to="/connections">Connections</PageLink> first.
+                  Both need something installed once. It's under{" "}
+                  <PageLink to="/connections">Connections</PageLink>.
                 </p>
               </>
             )}

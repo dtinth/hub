@@ -1,29 +1,27 @@
 /** The program for each box. It passes the hub's calls on to Claude sessions. */
 import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isBoxName } from "../shared/agents.ts";
+import { CODE_FOR_MS } from "../shared/sessions.ts";
 import { Box } from "./box.ts";
 import { createClaude } from "./claude.ts";
-import { createHub } from "./hub.ts";
+import { askToPair, createHub, NotPaired } from "./hub.ts";
 import { createListener } from "./listener.ts";
 import { createRunner } from "./process.ts";
-import {
-  hubAddress,
-  readSettings,
-  serviceUnit,
-  settingsPath,
-  type Settings,
-  writeSettings,
-} from "./settings.ts";
+import { hubAddress, readSettings, serviceUnit, settingsPath, writeSettings } from "./settings.ts";
 
 const HELP = `Wakes Claude sessions on this computer, and in the cloud, when you write in the hub.
 
-  node hub-box.mjs setup [address]   asks for the hub's address and this box's key
+  node hub-box.mjs setup [address]   pairs this box with your hub
   node hub-box.mjs run               wakes sessions until you stop it
   node hub-box.mjs service           prints a service for systemd that keeps it running
 
 HUB_BOX_CLAUDE names the claude command, if it isn't on the PATH.`;
+
+/** How often setup looks whether the code was approved. */
+const LOOK_EVERY_MS = 2000;
 
 const path = settingsPath();
 const { run, runInTerminal } = createRunner(process.env["HUB_BOX_CLAUDE"] || "claude");
@@ -41,29 +39,41 @@ async function setup(typed: string | undefined): Promise<void> {
   const host = thisHost();
   const before = readSettings(path);
   const ask = createInterface({ input: process.stdin, output: process.stdout });
-  let settings: Settings;
+  let url: string | null;
+  let cloud: boolean;
   try {
-    const url = hubAddress(typed ?? (await ask.question("The hub's address: ")).trim());
+    url = hubAddress(typed ?? (await ask.question("The hub's address: ")).trim());
     if (!url) throw new Stop("That isn't an address that starts with https://.");
-    const again = before?.url === url ? " (Enter keeps the one you have)" : "";
-    const key = (await ask.question(`This box's key${again}: `)).trim() || (again && before?.key);
-    if (!key) throw new Stop("Make a key on the hub's page, under Connections.");
-    const cloud = (await ask.question("Wake sessions in the cloud from here too? (Y/n) ")).trim();
-    settings = { url, key, cloud: !/^n/i.test(cloud) };
+    const answer = await ask.question("Wake sessions in the cloud from here too? (Y/n) ");
+    cloud = !/^n/i.test(answer.trim());
   } finally {
     ask.close();
   }
   const { signedIn, endsAt } = await claude.signIn();
-  // Nothing is saved before the hub has taken the key.
-  await createHub(settings.url, settings.key).ask({
-    host,
-    cloud: settings.cloud,
-    signedIn,
-    signInEndsAt: endsAt,
-    wantsCalls: false,
-    done: [],
-  });
-  writeSettings(path, settings);
+  /** Whether the hub takes this token. */
+  const isIn = async (key: string): Promise<boolean> => {
+    const report = { host, cloud, signedIn, signInEndsAt: endsAt, wantsCalls: false, done: [] };
+    try {
+      await createHub(url, key).ask(report);
+      return true;
+    } catch (error) {
+      if (error instanceof NotPaired) return false;
+      throw error;
+    }
+  };
+  let key = before?.url === url ? before.key : null;
+  if (key === null || !(await isIn(key))) {
+    const offer = await askToPair(url, host);
+    key = offer.token;
+    console.log(`\nOpen ${url}/pair/${offer.code}`);
+    console.log(`Check that it says ${offer.code}, and add this box there. Waiting…`);
+    const until = Date.now() + CODE_FOR_MS;
+    while (!(await isIn(key))) {
+      if (Date.now() > until) throw new Stop("The code has ended. Run setup again.");
+      await sleep(LOOK_EVERY_MS);
+    }
+  }
+  writeSettings(path, { url, key, cloud });
   console.log(`\nThe hub knows this box as ${host}. The settings are in ${path}.`);
   if (signedIn === null) console.log("But the claude command doesn't answer here.");
   if (signedIn === false) console.log("Claude Code isn't signed in here yet: claude auth login");

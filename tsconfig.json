@@ -21,5 +21,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "test", "dev", "e2e", "*.ts"]
+  "include": ["src", "mod/hooks", "test", "dev", "e2e", "*.ts"]
 }

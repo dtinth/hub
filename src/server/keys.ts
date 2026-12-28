@@ -1,5 +1,6 @@
 /**
- * Keys that let something other than this person's browser in: Claude, as a connector.
+ * Keys that let something other than this person's browser in: Claude as a connector, the program on
+ * a box, and the mod in a session.
  *
  * A key never expires, because a pairing must outlast any sign-in. It ends when it is removed on the
  * page. The hub keeps only a hash, so a copy of its file lets nobody in.

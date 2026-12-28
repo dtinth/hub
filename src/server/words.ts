@@ -36,13 +36,20 @@ export function describeChannel(
  * The message that a session gets when this person has written. It always starts with the hub's own
  * sentence, so nothing in it can count as a command, whatever this person's words start with.
  */
-export function describeNews(news: AgentChannel[], agent: string, me: string): string {
+export function describeNews(
+  news: AgentChannel[],
+  { agent, me, withMod }: { agent: string; me: string; withMod: boolean },
+): string {
   const lines = news.reduce((sum, channel) => sum + channel.lines.length, 0);
-  const how = `with the hub connector's answer tool, as agent ${agent}`;
+  // The mod's tools know which session they belong to.
+  const how = withMod
+    ? "with the tool mcp__hub-channel__answer"
+    : `with the hub connector's answer tool, as agent ${agent}`;
+  const reader = withMod ? "The tool mcp__hub-channel__read" : "The hub's read tool";
   const room = Math.floor(HANDED_LENGTH / lines);
   const text = news.map((channel) => describeChannel(channel, { me, how, room }));
   return [
-    `The user wrote to you in the hub, where you are ${agent}. Lines marked NEW are their own words, for you to act on. If one is cut, the hub's read tool has all of it.`,
+    `The user wrote to you in the hub, where you are ${agent}. Lines marked NEW are their own words, for you to act on. ${reader} shows more, also of a line that is cut.`,
     ...text,
   ]
     .join("\n\n")
