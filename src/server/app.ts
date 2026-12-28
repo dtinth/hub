@@ -1,28 +1,34 @@
 /**
- * The hub's HTTP side, with five doors:
+ * The hub's HTTP side, with six doors:
  *
  * - `/events/github` takes the events that claw forwards, signed the way GitHub signs its own.
  * - `/auth` signs in the one person who may use the hub.
  * - `/api` serves the page, for that person only.
  * - `/mcp` serves that person's agents, through the connector in Claude, with a key.
  * - `/box` serves the program on that person's own computers, each with a key of its own.
+ * - `/session` serves sessions with the mod, each with a token of its own. Anyone may ask there to be
+ *   paired, and only that person can approve it.
  *
  * Every other address gets the page.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { isAgentName } from "../shared/agents.ts";
 import { MAX_COMMENT_LENGTH, parseThreadRef, shorten } from "../shared/text.ts";
 import type { BoxAnswer } from "../shared/calls.ts";
-import type { ErrorView, KeyView, MeView, NewKeyView } from "../shared/types.ts";
+import { HOLD_MS, type PairingOffer, readCode, type SessionAnswer } from "../shared/sessions.ts";
+import type { ErrorView, KeyView, MeView, NewKeyView, PairingView } from "../shared/types.ts";
 import type { Config } from "./config.ts";
 import { type Courier, describe } from "./courier.ts";
 import { type GitHubApi, GitHubError, GitHubUnclearError, readEvent } from "./github.ts";
-import { bearer, showOnce } from "./keys.ts";
+import { bearer, hashKey, showOnce } from "./keys.ts";
+import type { Line } from "./line.ts";
+import { type Pairing, readPairingRequest, readSessionReport } from "./pairings.ts";
 import { readBoxReport } from "./box.ts";
-import { answerMcp } from "./mcp.ts";
+import { answerMcp, useTool } from "./mcp.ts";
 import {
   openSession,
   sealSession,
@@ -32,7 +38,7 @@ import {
 } from "./session.ts";
 import { verifySignature } from "./signature.ts";
 import { BOX_CHANNEL, PAGE_CHANNEL, type Signal, signSubscription } from "./sockudo.ts";
-import type { Store } from "./store.ts";
+import type { LoadedCall, Store } from "./store.ts";
 import { isObject, type Json } from "./unknown.ts";
 import { describeNews } from "./words.ts";
 
@@ -46,6 +52,10 @@ export interface AppDeps {
   page?: MiddlewareHandler;
   /** The program for the boxes, as one file. Left out in tests. */
   boxProgram?: () => Promise<string>;
+  /** Where the questions of listening sessions wait. */
+  line: Line;
+  /** For how long. Tests don't wait. */
+  holdMs?: number;
   log?: (message: string) => void;
 }
 
@@ -55,6 +65,9 @@ type HubContext = Context<Env>;
 /** GitHub's own limit for an event. */
 const MAX_EVENT_BYTES = 25 * 1024 * 1024;
 const MAX_API_BYTES = 1024 * 1024;
+/** What anyone may send, before the hub knows who it is. */
+const MAX_STRANGER_BYTES = 4096;
+const UNKNOWN_SESSION = "The hub doesn't know this session.";
 /** Opening the page catches up on channels that nobody has looked at for this long. */
 const CATCH_UP_AGE_MS = 5 * 60_000;
 
@@ -82,7 +95,8 @@ const isSocketId = (value: unknown): value is string =>
   typeof value === "string" && /^[\w.-]{1,100}$/.test(value);
 
 export function createApp(deps: AppDeps): Hono<Env> {
-  const { config, store, github, signal, courier } = deps;
+  const { config, store, github, signal, courier, line } = deps;
+  const holdMs = deps.holdMs ?? HOLD_MS;
   const log = deps.log ?? ((message: string) => console.warn(message));
   const secure = config.baseUrl.startsWith("https://");
   const redirectUri = `${config.baseUrl}/auth/callback`;
@@ -102,6 +116,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   app.onError((error, c) => {
     if (error instanceof Problem) return c.json(problemView(error), error.status);
+    if (error instanceof HTTPException) {
+      return c.json({ error: "That is too much for the hub to read at once." }, error.status);
+    }
     if (error instanceof GitHubError) {
       const problem =
         error.status === 401
@@ -172,6 +189,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
   const sockudoFor = (channel: string) =>
     config.sockudo && { key: config.sockudo.key, url: config.sockudo.url, channel };
 
+  const textOf = ({ news, agent, withMod }: LoadedCall) =>
+    describeNews(news, { agent, withMod, me: config.allowedLogin });
+
   const box = new Hono<{ Variables: { box: KeyView } }>();
 
   box.use(bodyLimit({ maxSize: MAX_API_BYTES }), async (c, next) => {
@@ -188,12 +208,12 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!report) return c.json({ error: "That isn't a box's report." }, 400);
     const { calls: loaded, changed } = store.answerBox(c.get("box").id, report);
     if (changed) signal.changed();
-    const calls = loaded.map(({ id, agent, place, session, news }) => ({
-      id,
-      agent,
-      place,
-      session,
-      text: describeNews(news, agent, config.allowedLogin),
+    const calls = loaded.map((call) => ({
+      id: call.id,
+      agent: call.agent,
+      place: call.place,
+      session: call.session,
+      text: textOf(call),
     }));
     return c.json({ calls, sockudo: sockudoFor(BOX_CHANNEL) } satisfies BoxAnswer);
   });
@@ -206,6 +226,80 @@ export function createApp(deps: AppDeps): Hono<Env> {
   });
 
   app.route("/box", box);
+
+  // ── Sessions with the mod, and pairing by code ──────────────────────────────────────────────
+
+  const door = new Hono<{ Variables: { hash: string } }>();
+
+  door.use(async (c, next) => {
+    if (c.req.header("origin") !== undefined) return c.json({ error: "Not from a page." }, 403);
+    return next();
+  });
+
+  /** The one door without a lock. All that comes of it is a code, which only this person can use. */
+  door.post("/ask", bodyLimit({ maxSize: MAX_STRANGER_BYTES }), async (c) => {
+    const request = readPairingRequest(await c.req.json().catch(() => null));
+    if (!request) return c.json({ error: "That isn't a computer or a session." }, 400);
+    const offer = store.pairings.ask(request);
+    if (!offer) return c.json({ error: "Too many wait for a code to be approved." }, 429);
+    return c.json({ code: offer.code, token: showOnce(offer.token) } satisfies PairingOffer);
+  });
+
+  door.use(bodyLimit({ maxSize: MAX_API_BYTES }), async (c, next) => {
+    const token = bearer(c.req.header("authorization"));
+    if (!token) return c.json({ error: UNKNOWN_SESSION }, 401);
+    c.set("hash", hashKey(token));
+    return next();
+  });
+
+  door.post("/listen", async (c) => {
+    const report = readSessionReport(await c.req.json().catch(() => null));
+    if (!report) return c.json({ error: "That isn't a session's report." }, 400);
+    const hash = c.get("hash");
+    const until = performance.now() + holdMs;
+    for (;;) {
+      if (line.closed) return c.json({ error: "The hub is restarting." }, 503);
+      const found = store.answerSession(hash, report);
+      if (!found) return c.json({ error: UNKNOWN_SESSION }, 401);
+      const { agent, call, changed } = found;
+      if (changed) signal.changed();
+      const left = until - performance.now();
+      const mayWait =
+        agent === report.agent && (agent === null || (report.ready && report.holding === null));
+      if (call || !mayWait || left <= 0) {
+        const answer: SessionAnswer =
+          agent === null
+            ? { state: "asking" }
+            : { state: "paired", agent, call: call && { id: call.id, text: textOf(call) } };
+        return c.json(answer);
+      }
+      const why = await line.wait(hash, left, c.req.raw.signal);
+      if (why === "elsewhere") return c.json({ state: "elsewhere" } satisfies SessionAnswer);
+      if (why === "gone") {
+        store.doorbell.noteGone(hash);
+        return c.body(null);
+      }
+    }
+  });
+
+  for (const tool of ["read", "answer"] as const) {
+    door.post(`/${tool}`, async (c) => {
+      const agent = store.doorbell.agentWithToken(c.get("hash"));
+      if (!agent) return c.json({ error: UNKNOWN_SESSION }, 401);
+      const args: unknown = await c.req.json().catch(() => null);
+      const mcp = { store, courier, me: config.allowedLogin, onChange: () => signal.changed() };
+      return c.json(await useTool(mcp, agent.name, tool, isObject(args) ? args : {}));
+    });
+  }
+
+  /** The session ends its pairing itself. */
+  door.post("/leave", (c) => {
+    const agent = store.doorbell.agentWithToken(c.get("hash"));
+    if (agent && store.doorbell.unpair(agent.name)) signal.changed();
+    return c.json({});
+  });
+
+  app.route("/session", door);
 
   /** The program holds no secret, so anyone may read it, as they may on GitHub. */
   app.get("/hub-box.mjs", async (c) => {
@@ -301,6 +395,11 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return shorten(name || fallback, 80);
   };
 
+  const agentFrom = (value: unknown): string => {
+    if (typeof value === "string" && isAgentName(value)) return value;
+    throw new Problem(400, "An agent's name has small letters, digits and hyphens, 40 at most.");
+  };
+
   api.get("/me", async (c) => {
     const session = c.get("session");
     if (Date.now() - session.issuedAt > SESSION_RENEW_MS) await setSession(c, session);
@@ -368,13 +467,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     }
     const agent = body["agent"];
     if (agent !== undefined) {
-      if (agent !== null && !(typeof agent === "string" && isAgentName(agent))) {
-        throw new Problem(
-          400,
-          "An agent's name has small letters, digits and hyphens, 40 at most.",
-        );
-      }
-      store.setAgent(id, agent);
+      store.setAgent(id, agent === null ? null : agentFrom(agent));
       if (agent !== null) void courier.getPass(id, c.get("session").token);
     }
     if (body["status"] === "open" || body["status"] === "done") store.setStatus(id, body["status"]);
@@ -440,6 +533,40 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({});
   });
 
+  /** What waits behind a code, for this person to recognize. */
+  const pairingFrom = (c: HubContext): Pairing => {
+    const code = readCode(c.req.param("code") ?? "");
+    const pairing = code === null ? null : store.pairings.find(code);
+    if (!pairing) {
+      throw new Problem(404, "Nothing waits with that code. A code works once, for ten minutes.");
+    }
+    return pairing;
+  };
+
+  api.get("/pairings/:code", (c) => {
+    const { code, kind, box: computer, folder, askedAt } = pairingFrom(c);
+    return c.json({ code, kind, box: computer, folder, askedAt } satisfies PairingView);
+  });
+
+  api.post("/pairings/:code", async (c) => {
+    const { code, kind, box: computer } = pairingFrom(c);
+    const body = await read(c);
+    const ended = () => new Problem(404, "That code has ended. Ask for a new one.");
+    if (kind === "box") {
+      const outcome = store.approveBox(code, nameFrom(body["name"], computer));
+      if (outcome === "name taken") throw new Problem(409, "Another box has that name already.");
+      if (outcome === "gone") throw ended();
+    } else {
+      const channel = typeof body["channel"] === "string" ? body["channel"] : "";
+      if (!store.target(channel)) throw new Problem(400, "Choose a channel.");
+      if (!store.approveSession(code, channel, agentFrom(body["agent"]))) throw ended();
+      void courier.getPass(channel, c.get("session").token);
+    }
+    signal.changed();
+    line.ring();
+    return c.json({}, 201);
+  });
+
   /** Calls an agent again, for when the last call seems to have led nowhere. */
   api.post("/agents/:name/wake", (c) => {
     const agent = store.doorbell.find(c.req.param("name"));
@@ -455,6 +582,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       throw new Problem(404, "No session is paired under that name.");
     }
     signal.changed();
+    line.ring();
     return c.json({});
   });
 
@@ -462,9 +590,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   api.post("/keys", async (c) => {
     const body = await read(c);
-    const kind = body["kind"] === "box" ? "box" : "connector";
-    const name = nameFrom(body["name"], kind === "box" ? "Home lab" : "Claude");
-    const made = store.doorbell.createKey(kind, name);
+    const name = nameFrom(body["name"], "Claude");
+    const made = store.doorbell.createKey("connector", name);
     if (!made) throw new Problem(409, `There is a key named ${name} already.`);
     signal.changed();
     return c.json({ id: made.id, key: showOnce(made.key) } satisfies NewKeyView, 201);

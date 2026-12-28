@@ -288,8 +288,30 @@ describe("a box's door", () => {
 
 describe("what the page says", () => {
   const now = Date.parse("2026-12-25T06:00:00Z");
-  const paired = { place: "box", box: "homelab", at: 0 } as const;
+  const paired = {
+    place: "box",
+    box: "homelab",
+    at: 0,
+    withMod: false,
+    heardAt: null,
+  } as const;
   const docs: AgentView = { name: "docs", paired, wake: null, readAt: null };
+
+  test("whether a session with the mod is there", () => {
+    const waiting = { state: "waiting", at: now, problem: null } as const;
+    const listening = { ...docs, paired: { ...paired, withMod: true, heardAt: now } };
+    expect(agentStatus(listening, [], now)).toEqual({
+      text: "on homelab, listening",
+      stuck: false,
+    });
+    expect(agentStatus({ ...listening, wake: waiting }, [], now).stuck).toBe(false);
+    const away = { ...docs, wake: waiting, paired: { ...paired, withMod: true, heardAt: 0 } };
+    expect(agentStatus(away, [], now)).toEqual({
+      text: "can't be woken, because its session on homelab isn't running",
+      stuck: true,
+    });
+  });
+
   const lab: BoxView = {
     id: 1,
     name: "Home lab",
@@ -313,7 +335,11 @@ describe("what the page says", () => {
 
   test("an agent waits only as long as a box can wake it", () => {
     const waiting = { state: "waiting", at: now, problem: null } as const;
-    const cloud = { ...docs, paired: { place: "cloud", box: null, at: 0 }, wake: waiting } as const;
+    const cloud = {
+      ...docs,
+      paired: { ...paired, place: "cloud", box: null },
+      wake: waiting,
+    } as const;
     const say = (agent: AgentView, ...boxes: BoxView[]) => agentStatus(agent, boxes, now);
     const off = { ...lab, seenAt: now - 2 * 60 * MINUTE };
     expect(say(cloud, lab)).toEqual({ text: "in the cloud, waiting to be woken", stuck: false });

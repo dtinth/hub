@@ -14,13 +14,14 @@ All of them run in CI, which also builds the image and starts it.
 
 ## Where things go
 
-| Folder       | Holds                                               | May import   |
-| ------------ | --------------------------------------------------- | ------------ |
-| `src/shared` | Types and pure functions for both sides             | Nothing else |
-| `src/server` | The hub                                             | `src/shared` |
-| `src/web`    | The page                                            | `src/shared` |
-| `src/box`    | The program that wakes sessions on a box            | `src/shared` |
-| `dev`        | Stand-ins for GitHub, claw, Sockudo and Claude Code | Anything     |
+| Folder       | Holds                                               | May import    |
+| ------------ | --------------------------------------------------- | ------------- |
+| `src/shared` | Types and pure functions for both sides             | Nothing else  |
+| `src/server` | The hub                                             | `src/shared`  |
+| `src/web`    | The page                                            | `src/shared`  |
+| `src/box`    | The program that wakes sessions on a box            | `src/shared`  |
+| `mod`        | What runs inside a session of Claude Code           | Its own files |
+| `dev`        | Stand-ins for GitHub, claw, Sockudo and Claude Code | Anything      |
 
 Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/states.md` draws the states.
 
@@ -37,4 +38,6 @@ Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/s
 9. **Comments say why, never what.** If one explains what the code does, change the code.
 10. **An agent only gets words that are certainly Thai's or an agent's.** Everything else is counted, never shown. Names and session IDs go through `src/shared/agents.ts`, because they end up in commands.
 11. **Only `src/box/claude.ts` knows how Claude is woken,** and only `src/box/process.ts` starts programs. Values travel as arguments or environment variables, never inside a line that a shell reads. When Claude Code turns out to behave in another way, change `dev/claude.ts` first, so that a test fails.
-12. **Pull requests carry evidence:** what was run, and pictures when the page changes. CI keeps the pictures of its last run on the `screenshots` branch.
+12. **The mod in `mod/` runs where Node isn't.** It is copied to a computer by itself, so it imports only its own files, and it reaches the world only through `$`, which `mod/hooks/api.ts` describes. `claude plugin validate mod` checks that against the real Claude Code, `dev/fakeSession.ts` stands in for it in the tests, and CI runs both the test kit and a real process. After a change, raise the version in `mod/.claude-plugin/plugin.json`, or nobody gets it.
+13. **Anyone may ask for a code, and only Thai can use one.** Whatever comes in at `/session/ask` is shown to him and nothing else.
+14. **Pull requests carry evidence:** what was run, and pictures when the page changes. CI keeps the pictures of its last run on the `screenshots` branch.

@@ -188,6 +188,7 @@ label {
   font-size: 14px;
 }
 input[type="text"],
+select,
 textarea {
   width: 100%;
   padding: 10px 12px;
@@ -403,27 +404,38 @@ section.group > h2,
   background: var(--red);
 }
 
-/* ── New channel ──────────────────────────────────────────────────────────── */
+/* ── Screens with one form ──────────────────────────────────────────────────────────── */
 
-.new-channel-pane {
+.form-pane {
   height: 100%;
   padding: calc(16px + env(safe-area-inset-top)) 16px 16px;
   overflow-y: auto;
 }
-.new-channel-pane form {
+.form-pane form {
   display: grid;
   gap: 16px;
   max-width: 440px;
   margin: 12vh auto 0;
 }
-.new-channel-pane h1 {
+.form-pane h1 {
   font-size: 20px;
 }
-.new-channel-pane .button {
+.form-pane .button {
   justify-self: start;
 }
+.code {
+  display: block;
+  margin-top: 4px;
+  font: 600 28px/1.3 var(--mono);
+  letter-spacing: 0.12em;
+}
+.form-pane .code-input {
+  font: 600 20px/1.4 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
 @media (max-width: 760px) {
-  .new-channel-pane form {
+  .form-pane form {
     margin-top: 24px;
   }
 }
@@ -475,6 +487,16 @@ section.group > h2,
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.steps summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.steps[open] summary {
+  margin-bottom: 10px;
+}
+.connections section > .button {
+  justify-self: start;
+}
 .key-form {
   display: flex;
   flex-wrap: wrap;
@@ -495,7 +517,7 @@ section.group > h2,
 .new-key > .button {
   justify-self: start;
 }
-.new-key ol {
+.connections ol {
   display: grid;
   gap: 10px;
   margin: 0;

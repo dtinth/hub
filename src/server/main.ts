@@ -10,6 +10,7 @@ import { ConfigError, loadConfig } from "./config.ts";
 import { Courier } from "./courier.ts";
 import { openDb } from "./db.ts";
 import { createGitHubApi } from "./github.ts";
+import { Line } from "./line.ts";
 import { servePage } from "./page.ts";
 import { createSignal, noSignal } from "./sockudo.ts";
 import { Store } from "./store.ts";
@@ -19,7 +20,12 @@ function start(): void {
   mkdirSync(config.dataDir, { recursive: true });
   const db = openDb(join(config.dataDir, "hub.db"));
   const signal = config.sockudo ? createSignal(config.sockudo) : noSignal;
-  const store = new Store(db, { me: config.allowedLogin, onCall: () => signal.calling() });
+  const line = new Line();
+  const onCall = () => {
+    line.ring();
+    signal.calling();
+  };
+  const store = new Store(db, { me: config.allowedLogin, onCall });
   store.recoverAfterRestart();
   const github = createGitHubApi(config);
   const claw = config.clawUrl === null ? null : createClaw({ ...config, clawUrl: config.clawUrl });
@@ -39,6 +45,7 @@ function start(): void {
     github,
     signal,
     courier,
+    line,
     page: servePage(process.env["WEB_DIR"] ?? built("web"), config),
     boxProgram: () => readFile(built("box/hub-box.mjs"), "utf8"),
   });
@@ -56,6 +63,7 @@ function start(): void {
   // A deploy lets requests and posts to GitHub finish. Docker allows 10 seconds.
   const stop = () => {
     setTimeout(() => process.exit(1), 9000).unref();
+    line.close();
     server.close(() => {
       void courier.idle().then(() => {
         db.close();

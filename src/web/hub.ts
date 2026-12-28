@@ -5,7 +5,14 @@
  * only make the next question come sooner, so nothing depends on them.
  */
 import { atom } from "nanostores";
-import type { ChannelView, KeyView, MeView, NewKeyView, StateView } from "../shared/types.ts";
+import type {
+  ChannelView,
+  KeyView,
+  MeView,
+  NewKeyView,
+  PairingView,
+  StateView,
+} from "../shared/types.ts";
 import { ApiError, call, UnreachableError } from "./api.ts";
 import { type Live, startLive } from "./live.ts";
 import { $route, openPath } from "./route.ts";
@@ -22,6 +29,8 @@ export const $state = atom<StateView | null>(null);
 export const $channel = atom<ChannelView | null>(null);
 /** Loaded while the connections are on screen. */
 export const $keys = atom<KeyView[] | null>(null);
+/** What waits behind the code on screen, or why nothing does. */
+export const $pairing = atom<PairingView | { problem: string } | null>(null);
 /** Set when the open channel can't be shown. */
 export const $channelProblem = atom<string | null>(null);
 export const $reachable = atom(true);
@@ -149,6 +158,7 @@ async function checkOnce(): Promise<void> {
       call<StateView>("GET", "/state"),
       route.screen === "channel" ? loadChannel(route.id) : null,
       route.screen === "connections" ? loadKeys() : null,
+      route.screen === "pair" && route.code !== null ? loadPairing(route.code) : null,
     ]);
     $state.set(state);
     $reachable.set(true);
@@ -162,6 +172,15 @@ async function checkOnce(): Promise<void> {
 
 async function loadKeys(): Promise<void> {
   $keys.set(await call<KeyView[]>("GET", "/keys"));
+}
+
+async function loadPairing(code: string): Promise<void> {
+  const shown = await call<PairingView>("GET", `/pairings/${code}`).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 404) return { problem: error.message };
+    throw error;
+  });
+  const route = $route.get();
+  if (route.screen === "pair" && route.code === code) $pairing.set(shown);
 }
 
 async function loadChannel(id: string): Promise<void> {
@@ -238,6 +257,7 @@ export function start(): () => void {
   const unlisten = $route.listen((route) => {
     if (route.screen !== "channel" || $channel.get()?.channel.id !== route.id) $channel.set(null);
     $channelProblem.set(null);
+    $pairing.set(null);
     if (typeof $me.get() === "string") return;
     void check();
     if (route.screen === "channel") void refreshFromGitHub();
@@ -295,8 +315,18 @@ export async function unpairAgent(name: string): Promise<void> {
   await check();
 }
 
-export async function createKey(kind: KeyView["kind"], name: string): Promise<NewKeyView> {
-  const made = await act<NewKeyView>("POST", "/keys", { kind, name });
+export async function approveSession(code: string, channel: string, agent: string): Promise<void> {
+  await act("POST", `/pairings/${code}`, { channel, agent });
+  openPath(`/c/${channel}`, true);
+}
+
+export async function approveBox(code: string, name: string): Promise<void> {
+  await act("POST", `/pairings/${code}`, { name });
+  openPath("/connections", true);
+}
+
+export async function createKey(name: string): Promise<NewKeyView> {
+  const made = await act<NewKeyView>("POST", "/keys", { name });
   await check();
   return made;
 }

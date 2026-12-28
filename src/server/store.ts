@@ -21,8 +21,10 @@ import type {
 } from "../shared/types.ts";
 import type { Place } from "../shared/agents.ts";
 import type { BoxReport } from "../shared/calls.ts";
+import type { SessionReport } from "../shared/sessions.ts";
 import { passForFile } from "./claw.ts";
 import { type Db, transaction } from "./db.ts";
+import { Pairings } from "./pairings.ts";
 import { Doorbell, type Handed, type Paired, type TakenCall } from "./doorbell.ts";
 import { Secret } from "./secret.ts";
 import { oneOf } from "./unknown.ts";
@@ -147,6 +149,7 @@ const wholeSecond = (ms: number) => Math.floor(ms / 1000) * 1000;
 
 export class Store {
   readonly doorbell: Doorbell;
+  readonly pairings: Pairings;
   readonly #db: Db;
   readonly #me: string;
   readonly #now: () => number;
@@ -155,6 +158,7 @@ export class Store {
     this.#db = db;
     this.#me = options.me;
     this.#now = options.now ?? Date.now;
+    this.pairings = new Pairings(db, this.#now);
     this.doorbell = new Doorbell(db, { now: this.#now, onCall: options.onCall ?? (() => {}) });
   }
 
@@ -664,28 +668,30 @@ export class Store {
    * channel where this person had the last word is called for what is waiting there.
    */
   setAgent(id: string, name: string | null): void {
-    transaction(this.#db, () => {
-      const agentId = name === null ? null : this.doorbell.ensure(name);
-      const before = this.#db
-        .prepare("SELECT agent_id, status, thread_id FROM channels WHERE id = ?")
-        .get(id);
-      if (!before || before["agent_id"] === agentId) return;
-      this.#db.prepare("UPDATE channels SET agent_id = ? WHERE id = ?").run(agentId, id);
-      // For a new agent, only what no agent has answered yet is news.
-      this.#markSeen(id);
-      if (agentId === null || before["status"] === "done") return;
-      const last = this.#db
-        .prepare(
-          `SELECT kind FROM (
+    transaction(this.#db, () => this.#setAgent(id, name));
+  }
+
+  #setAgent(id: string, name: string | null): void {
+    const agentId = name === null ? null : this.doorbell.ensure(name);
+    const before = this.#db
+      .prepare("SELECT agent_id, status, thread_id FROM channels WHERE id = ?")
+      .get(id);
+    if (!before || before["agent_id"] === agentId) return;
+    this.#db.prepare("UPDATE channels SET agent_id = ? WHERE id = ?").run(agentId, id);
+    // For a new agent, only what no agent has answered yet is news.
+    this.#markSeen(id);
+    if (agentId === null || before["status"] === "done") return;
+    const last = this.#db
+      .prepare(
+        `SELECT kind FROM (
              SELECT author_kind AS kind, created_at FROM messages
                WHERE thread_id = ? AND deleted = 0 AND body <> '' AND author_kind <> 'other'
              UNION ALL
              SELECT sender_kind, created_at FROM outbox WHERE channel_id = ? AND state <> 'sent'
            ) ORDER BY created_at DESC LIMIT 1`,
-        )
-        .get(Number(before["thread_id"]), id);
-      if (last?.["kind"] === "me") this.doorbell.ringAgent(agentId);
-    });
+      )
+      .get(Number(before["thread_id"]), id);
+    if (last?.["kind"] === "me") this.doorbell.ringAgent(agentId);
   }
 
   // ── Passes from claw ────────────────────────────────────────────────────────────────────────
@@ -723,6 +729,47 @@ export class Store {
 
   pairAgent(name: string, place: Place, sessionId: string): Paired {
     return transaction(this.#db, () => this.doorbell.pair(name, place, sessionId));
+  }
+
+  /** Lets the session behind a code in, as the agent of one channel. False if the code has ended. */
+  approveSession(code: string, channelId: string, name: string): boolean {
+    return transaction(this.#db, () => {
+      const pairing = this.pairings.find(code);
+      if (!pairing || pairing.session === null) return false;
+      this.pairings.close(code);
+      this.doorbell.pairWithToken(name, pairing.box, pairing.session, pairing.hash);
+      this.#setAgent(channelId, name);
+      return true;
+    });
+  }
+
+  /** Lets the program on a box in. */
+  approveBox(code: string, name: string): "approved" | "gone" | "name taken" {
+    return transaction(this.#db, () => {
+      const pairing = this.pairings.find(code);
+      if (!pairing || pairing.kind !== "box") return "gone";
+      if (this.doorbell.addKey("box", name, pairing.hash) === null) return "name taken";
+      this.pairings.close(code);
+      return "approved";
+    });
+  }
+
+  /** Takes what a session says, and hands it the call that waits for it. Null for a wrong token. */
+  answerSession(
+    hash: string,
+    report: SessionReport,
+  ): { agent: string | null; call: LoadedCall | null; changed: boolean } | null {
+    return transaction(this.#db, () => {
+      const agent = this.doorbell.agentWithToken(hash);
+      if (!agent) {
+        return this.pairings.isOpen(hash) ? { agent: null, call: null, changed: false } : null;
+      }
+      let changed = this.doorbell.noteListening(agent.id, report.session);
+      if (report.done && this.doorbell.noteOwnOutcome(agent.id, report.done)) changed = true;
+      const taken = this.doorbell.takeOwnCall(agent.id, report.holding, report.ready);
+      const call = taken && this.#load(taken);
+      return { agent: agent.name, call, changed: changed || taken !== null };
+    });
   }
 
   /** Takes a box's report, and hands it the calls that wait for it. */

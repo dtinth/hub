@@ -2,7 +2,9 @@ import { AxeBuilder } from "@axe-core/playwright";
 import { expect, type Page, test as base } from "@playwright/test";
 import { FakeBox } from "../dev/fakeBox.ts";
 import type { FakeIssue } from "../dev/fakeGitHub.ts";
+import { FakeSession } from "../dev/fakeSession.ts";
 import { FakeWorld } from "../dev/fakeWorld.ts";
+import { register } from "../mod/hooks/register.ts";
 
 const BOT = "dtinth-claw[bot]";
 const CLOUD_SESSION = "session_01Aa2Bb3Cc4Dd5Ee6Ff7Gg8";
@@ -57,17 +59,22 @@ const myComments = (issue: FakeIssue) =>
   issue.comments.filter((comment) => comment.login === "dtinth").map((comment) => comment.body);
 
 /** Makes a key on the page, and hides it there, because pictures end up in public. */
-async function makeKey(page: Page, world: FakeWorld, button: string): Promise<string> {
-  await page.getByRole("button", { name: button }).click();
+async function makeKey(page: Page, world: FakeWorld): Promise<void> {
+  await page.getByRole("button", { name: "Make a key" }).click();
   const key = (await page.getByText(/^hub_/).textContent()) ?? "";
-  if (button === "Make a key") world.connectorKey = key;
+  world.connectorKey = key;
   world.keys.push(key);
   await page.evaluate(() => {
     for (const code of document.querySelectorAll("code")) {
       if (code.textContent?.startsWith("hub_")) code.textContent = `hub_${"x".repeat(43)}`;
     }
   });
-  return key;
+}
+
+/** What the session or the box says is a link with this path. */
+async function openCode(page: Page, world: FakeWorld, code: string) {
+  await page.goto(`${world.url}/pair/${code}`);
+  await expect(page.getByText(code, { exact: true })).toBeVisible();
 }
 
 async function expectNoSidewaysScroll(page: Page) {
@@ -302,7 +309,7 @@ test("choose an agent, connect Claude, and see the agent wake up", async ({
   await snap("12-choose-agent");
 
   await dialog.getByRole("link", { name: "Connections" }).click();
-  await makeKey(page, world, "Make a key");
+  await makeKey(page, world);
   await expect(page.getByText(`${world.url}/mcp`)).toBeVisible();
   await snap("13-connect-claude");
   await expectNoSidewaysScroll(page);
@@ -345,18 +352,23 @@ test("a box wakes the agent as soon as I write, it answers, and the page says wh
   const dialog = page.getByRole("dialog", { name: "Agent" });
   await dialog.getByRole("button", { name: "Save" }).click();
   await dialog.getByRole("link", { name: "Connections" }).click();
-  await makeKey(page, world, "Make a key");
+  await makeKey(page, world);
   await page.getByRole("button", { name: "Done" }).click();
   await world.tool("pair", { agent: "claw-12", place: "cloud", session: CLOUD_SESSION });
 
-  const key = await makeKey(page, world, "Add a box");
-  await expect(page.getByText("not set up yet")).toBeVisible();
   await page.getByRole("heading", { name: "Your boxes" }).scrollIntoViewIfNeeded();
   await snap("16-add-box");
   await expectNoSidewaysScroll(page);
-  expect(await lab.setup(world.url, key), lab.output).toBe(0);
+  const approve = async (code: string) => {
+    await openCode(page, world, code);
+    await page.getByLabel("Name").fill("Home lab");
+    await snap("20-approve-box");
+    await page.getByRole("button", { name: "Add the box" }).click();
+  };
+  expect(await lab.setup(world.url, approve), lab.output).toBe(0);
   expect(lab.settingsMode()).toBe("600");
-  await page.getByRole("button", { name: "Done" }).click();
+  const key = lab.key();
+  world.keys.push(key);
   await expect(page.getByText("on, and wakes cloud sessions too")).toBeVisible({ timeout: 10_000 });
   lab.run();
   await expect.poll(() => world.sockudo.subscribers("private-hub-boxes")).toBe(1);
@@ -399,6 +411,64 @@ test("a box wakes the agent as soon as I write, it answers, and the page says wh
   expect(lab.claude.heard()).toHaveLength(1);
   await lab.stop();
   expect(lab.output).not.toContain(key);
+});
+
+test("a session on my computer pairs with a code, hears me at once, and answers", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  const session = new FakeSession({
+    register,
+    id: "0f9a1c2e-1111-4222-8333-abcdefabcdef",
+    hub: world.url,
+    request: (path, init) => fetch(world.url + path, init),
+  });
+  await session.start();
+  session.live();
+  await signIn(page, world, "/connections");
+  await expect(page.getByRole("heading", { name: "Sessions on your computers" })).toBeVisible();
+  await snap("21-install-mod");
+  await backToList(page);
+  await addChannel(page, sample.sidebar, "claw sidebar");
+
+  const code = (await session.hub()).match(/\/pair\/(\w+)/)![1]!;
+  await page.goto(`${world.url}/pair`);
+  await page.getByLabel("Code").fill("AAA-AAA");
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText(/^Nothing waits with that code/)).toBeVisible();
+  await snap("22-enter-code");
+  await page.getByLabel("Code").fill(code.toLowerCase());
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText("/home/dtinth/w/hub")).toBeVisible();
+  await page.getByRole("combobox", { name: /^Channel/ }).selectOption("claw sidebar");
+  await expect(page.getByLabel("The session's name in the hub")).toHaveValue("claw-12");
+  await snap("23-approve-session");
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("button", { name: "Pair", exact: true }).click();
+
+  await expect(page.getByRole("button", { name: "claw-12: on homelab, listening" })).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect.poll(() => session.log.at(-1)).toContain("this session is claw-12");
+  await box(page).fill("Newest first, please");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => session.turns.at(-1)).toMatch(/\nNewest first, please$/);
+  await expect(page.getByRole("button", { name: /on homelab, woken just now/ })).toBeVisible({
+    timeout: 10_000,
+  });
+  const channel = session.turns[0]!.match(/Channel ([\w-]+)\./)?.[1];
+  const text = "@dtinth Done: newest first. Shall I merge it?";
+  expect(await session.tool("answer", { channel, text })).toContain("Posted on");
+  await expect(page.getByRole("article").getByText("Done: newest first.")).toBeVisible({
+    timeout: 10_000,
+  });
+  await snap("24-session-answered");
+  expect(sample.sidebar.comments.at(-1)).toMatchObject({ login: BOT, body: text });
+  const [kept] = session.store.values() as Iterable<{ token: string }>;
+  world.keys.push(kept!.token);
+  session.stop();
 });
 
 test("a hostile comment can't run anything", async ({ page, world, sample }) => {

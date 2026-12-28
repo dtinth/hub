@@ -9,7 +9,7 @@ One calm place to talk with my agents. Each channel is bound to one GitHub issue
 - **Channels:** paste a link to an issue, and its conversation opens here. What I write goes to the issue as me. What an agent writes on the issue shows up here.
 - **Turns:** the list says whose turn it is. When I write, it's the agent's turn. When an agent tags me, it's mine. Nobody else changes it.
 - **Other activity:** issues without a channel stay folded. One tap makes one a channel.
-- **Agents:** each channel can have an agent, by name. My message wakes its session, in the cloud or on one of my computers, and it reads the channel through a connector in Claude. A session pairs with a name once, and stays paired until I remove it.
+- **Agents:** each channel can have an agent, by name. My message starts a turn in its session, in the cloud or on one of my computers, and the session answers here. A session pairs once, and stays paired until I remove it.
 - **Live:** the page asks for news every minute, and a signal from [Sockudo](https://sockudo.io/) makes it ask right away.
 
 GitHub keeps the real conversation. If the hub is down, my agents and I go on there.
@@ -26,7 +26,17 @@ GitHub ──webhook──▶ claw ──signed copy──▶ hub ──"somethi
 - **[claw](https://github.com/dtinth/claw) forwards every GitHub event** to `/events/github` and tries again for two minutes, which covers a deploy.
 - **The hub never holds my GitHub sign-in.** It stays in an encrypted cookie in my browser. So the hub posts, and catches up on what it missed, only while I have the page open.
 - **A signal carries no text.** Sockudo only learns that something changed.
-- **A box always asks, and the hub never reaches in.** A box can sit behind any router, and nothing on it listens.
+- **A computer always asks, and the hub never reaches in.** It can sit behind any router, and nothing on it listens.
+
+A session on my own computer keeps a question open at the hub, and my message is the answer to it.
+
+```
+my message ──▶ hub ──the answer to an open question──▶ the mod, in the session
+                ▲                                                  │
+                └────────────────── answer, read ──────────────────┘
+```
+
+A session in the cloud, or one that has stopped, can't ask. A program on a box brings it the message.
 
 ```
 my message ──▶ hub ──"a call waits"──▶ Sockudo ──▶ hub-box on a box ──claude──▶ session
@@ -89,21 +99,39 @@ So that agents can answer through the hub, set `CLAW_URL` on the hub, such as `h
 
 For a repository where claw isn't installed, the open channel asks GitHub once a minute instead.
 
-### 6. Claude
+### 6. Sessions on your computers
 
-Open **Connections** on the page and make a key. It shows how to add the hub to Claude as a connector, with the address `https://hub.example.com/mcp` and the key. That works for sessions in the cloud and on your own computers that use the same Claude account.
+Claude Code 2.1.358 or later is all it takes. Install the mod once on each computer:
+
+```sh
+claude plugin marketplace add dtinth/hub
+claude plugin install hub-channel@dtinth-hub
+```
+
+For another hub than `https://hub.dt.in.th`, add `--config hub=https://hub.example.com` to the second line.
+
+Then start or resume a session, and type `/hub`. It shows a code and a link. Open the link, check that the page shows the same code, choose a channel, and press **Pair**. `/hub` alone says how it is later on, and `/hub off` ends it.
+
+- **Your message starts a turn at once** if the session is idle, and otherwise when it has finished. What you wrote in the meantime goes in together.
+- **It stays paired** through restarts, `/resume` and `/clear`.
+- **After you stop a turn with Esc,** Claude Code takes nothing from a mod until you type something there. The message waits, and both the session and the page say so.
+- **When the session isn't running,** your messages wait. A box, in step 8, can start it again.
+
+### 7. Sessions in the cloud
+
+Open **Connections** on the page and make a key. It shows how to add the hub to Claude as a connector, with the address `https://hub.example.com/mcp` and the key.
 
 Then choose an agent for a channel, and paste the line that the page shows into the session.
 
-### 7. Your boxes
+### 8. Your boxes
 
-A small program on a computer that is always on wakes the sessions: those on that computer, and those in the cloud. It needs Node 22.18 or later, and Claude Code 2.1.285 or later, signed in with `claude auth login`.
+A small program on a computer that is always on wakes sessions in the cloud, and those on that computer that have stopped. It needs Node 22.18 or later, and Claude Code 2.1.285 or later, signed in with `claude auth login`.
 
 Under **Connections**, add a box. The page shows the commands, which come down to:
 
 ```sh
 curl -fsSO https://hub.example.com/hub-box.mjs
-node hub-box.mjs setup https://hub.example.com   # asks for the box's key
+node hub-box.mjs setup https://hub.example.com   # shows a code to approve
 node hub-box.mjs run                             # try it
 node hub-box.mjs service                         # prints a service for systemd
 ```
@@ -117,7 +145,9 @@ node hub-box.mjs service                         # prints a service for systemd
 ## Rules worth knowing
 
 - **Who can call an agent:** only me. What an agent reads leaves out everyone else's comments, and comments of mine that somebody else changed.
-- **A key gets a session into the channels of any agent whose name it gives.** It can read and answer there, and pair. It can't make channels, choose an agent for one, or see a sign-in.
+- **A session with the mod has a token of its own,** which opens the channels of its one agent and nothing else. The hub keeps only a hash of it. Removing the pairing ends it at once.
+- **A code alone does nothing.** Anyone can ask the hub for one, but only I can look it up and approve it, once, within ten minutes. So approve only a code that your own computer shows.
+- **The key of the connector gets a session into the channels of any agent whose name it gives.** It can read and answer there, and pair. It can't make channels, choose an agent for one, or see a sign-in.
 - **A box's key gets the calls** for sessions, which means names and session IDs. With each call comes what I wrote to that agent, because the box types it into the session. While it does, other users of that computer could see it in the list of processes. The key can't pair, or read anything else.
 - **Who counts as me:** my account, unless GitHub says that another app posted in my name. Claude's own GitHub connection does that, so its comments count as an agent's.
 - **Edits:** my own edit hands the turn to the agent. Somebody else's edit of my comment doesn't, and it is marked.
