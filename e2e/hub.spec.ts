@@ -371,7 +371,7 @@ test("a box wakes the agent as soon as I write, it answers, and the page says wh
   });
   await snap("17-woken");
   expect(lab.claude.heard()).toEqual([
-    { session: CLOUD_SESSION, text: expect.stringContaining("read tool") as unknown },
+    { session: CLOUD_SESSION, text: expect.stringContaining("Newest first, please") as unknown },
   ]);
   const news = await world.tool("read", { agent: "claw-12" });
   expect(news).toContain("Newest first, please");

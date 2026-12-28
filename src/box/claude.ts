@@ -43,11 +43,6 @@ const OTHER_BUILD = /different\s+Claude\s+Code\s+build/i;
 const LOOK_EVERY_MS = 1000;
 const LOOKS = 30;
 
-/** One fixed sentence. Nothing from a comment or a title ever gets in here. */
-export function wakingWords(agent: string): string {
-  return `The hub has something new for ${agent}. Call the read tool of the hub connector with agent ${agent}, and act on what is marked NEW.`;
-}
-
 const later = (problem: string): Outcome => ({ result: "later", problem });
 const failed = (problem: string): Outcome => ({ result: "failed", problem });
 
@@ -164,14 +159,15 @@ export function createClaude(
   }
 
   return {
-    async wake({ agent, place, session }) {
+    async wake({ agent, place, session, text }) {
       // The hub checked both already. They are about to be a command, so check them here too.
       if (!isAgentName(agent) || !isSessionId(place, session)) {
         return failed("The hub sent an address that isn't one.");
       }
-      const words = wakingWords(agent);
+      // Claude Code would run "/clear" or "!rm", and take "--help" for an option.
+      if (!/^[A-Za-z]/.test(text)) return failed("The hub sent a message that starts strangely.");
       try {
-        return await (place === "cloud" ? wakeCloud(session, words) : wakeHere(session, words));
+        return await (place === "cloud" ? wakeCloud(session, text) : wakeHere(session, text));
       } catch (error) {
         return later(error instanceof Error ? error.message : String(error));
       }

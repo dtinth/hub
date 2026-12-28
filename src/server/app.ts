@@ -34,6 +34,7 @@ import { verifySignature } from "./signature.ts";
 import { BOX_CHANNEL, PAGE_CHANNEL, type Signal, signSubscription } from "./sockudo.ts";
 import type { Store } from "./store.ts";
 import { isObject, type Json } from "./unknown.ts";
+import { describeNews } from "./words.ts";
 
 export interface AppDeps {
   config: Config;
@@ -185,8 +186,15 @@ export function createApp(deps: AppDeps): Hono<Env> {
   box.post("/calls", async (c) => {
     const report = readBoxReport(await c.req.json().catch(() => null));
     if (!report) return c.json({ error: "That isn't a box's report." }, 400);
-    const { calls, changed } = store.answerBox(c.get("box").id, report);
+    const { calls: loaded, changed } = store.answerBox(c.get("box").id, report);
     if (changed) signal.changed();
+    const calls = loaded.map(({ id, agent, place, session, news }) => ({
+      id,
+      agent,
+      place,
+      session,
+      text: describeNews(news, agent, config.allowedLogin),
+    }));
     return c.json({ calls, sockudo: sockudoFor(BOX_CHANNEL) } satisfies BoxAnswer);
   });
 

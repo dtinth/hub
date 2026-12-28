@@ -20,10 +20,10 @@ import type {
   Turn,
 } from "../shared/types.ts";
 import type { Place } from "../shared/agents.ts";
-import type { BoxReport, Call } from "../shared/calls.ts";
+import type { BoxReport } from "../shared/calls.ts";
 import { passForFile } from "./claw.ts";
 import { type Db, transaction } from "./db.ts";
-import { Doorbell, type Paired } from "./doorbell.ts";
+import { Doorbell, type Handed, type Paired, type TakenCall } from "./doorbell.ts";
 import { Secret } from "./secret.ts";
 import { oneOf } from "./unknown.ts";
 
@@ -111,6 +111,9 @@ export interface AgentChannel {
   /** How many comments were left out because others wrote them, or may have changed them. */
   hidden: number;
 }
+
+/** A call with what it brings, which is never empty. */
+export type LoadedCall = TakenCall & { news: AgentChannel[] };
 
 /** Who writes a message through the hub. */
 export interface Sender {
@@ -723,7 +726,7 @@ export class Store {
   }
 
   /** Takes a box's report, and hands it the calls that wait for it. */
-  answerBox(boxId: number, report: BoxReport): { calls: Call[]; changed: boolean } {
+  answerBox(boxId: number, report: BoxReport): { calls: LoadedCall[]; changed: boolean } {
     return transaction(this.#db, () => {
       let changed = this.doorbell.noteBox(boxId, report);
       for (const done of report.done) {
@@ -731,9 +734,40 @@ export class Store {
       }
       // Without a sign-in, every call would fail. It is better off waiting.
       const takes = report.wantsCalls && report.signedIn !== false;
-      const calls = takes ? this.doorbell.takeCalls(boxId, report) : [];
-      return { calls, changed: changed || calls.length > 0 };
+      const taken = takes ? this.doorbell.takeCalls(boxId, report) : [];
+      const calls = taken.flatMap((call) => this.#load(call) ?? []);
+      return { calls, changed: changed || taken.length > 0 };
     });
+  }
+
+  /** Puts together what a call brings: every word of this person that the agent hasn't heard yet. */
+  #load(call: TakenCall): LoadedCall | null {
+    const channels = this.#channelsOf(call.agentId);
+    const unheard = channels.map((row) => this.#asAgentSees(row, "unheard"));
+    // Called again after a call that led nowhere. Then what it hasn't answered goes in once more.
+    const views = unheard.some(({ hasNews }) => hasNews)
+      ? unheard
+      : channels.map((row) => this.#asAgentSees(row, "unanswered"));
+    const news = views.filter(({ hasNews }) => hasNews);
+    if (news.length === 0) {
+      this.doorbell.drop(call.id);
+      return null;
+    }
+    this.doorbell.noteHanded(call.id, {
+      messages: news.flatMap(({ handed }) => handed.messages),
+      outbox: news.flatMap(({ handed }) => handed.outbox),
+    });
+    return { ...call, news: news.map(({ channel }) => channel) };
+  }
+
+  #channelsOf(agentId: number, channelId?: string): Row[] {
+    return this.#db
+      .prepare(
+        `SELECT c.id, c.status, c.pass, t.id AS thread_id, t.repo, t.number, t.url
+         FROM channels c JOIN threads t ON t.id = c.thread_id
+         WHERE c.agent_id = ? AND (? IS NULL OR c.id = ?) ORDER BY c.turn_at DESC, c.id`,
+      )
+      .all(agentId, channelId ?? null, channelId ?? null);
   }
 
   /**
@@ -747,14 +781,11 @@ export class Store {
         .get(name);
       if (!agent) return null;
       const agentId = Number(agent["id"]);
-      const channels = this.#db
-        .prepare(
-          `SELECT c.id, c.status, c.pass, t.id AS thread_id, t.repo, t.number, t.url
-           FROM channels c JOIN threads t ON t.id = c.thread_id
-           WHERE c.agent_id = ? AND (? IS NULL OR c.id = ?) ORDER BY c.turn_at DESC, c.id`,
-        )
-        .all(agentId, channelId ?? null, channelId ?? null)
-        .map((row) => this.#asAgentSees(row));
+      const channels = this.#channelsOf(agentId, channelId).map((row) => {
+        const { channel } = this.#asAgentSees(row, "unanswered");
+        this.#markSeen(channel.id);
+        return channel;
+      });
       // A look at one channel leaves the call standing if another one has news too.
       if (channelId === undefined) this.doorbell.noteRead(agentId);
       return channels;
@@ -784,11 +815,20 @@ export class Store {
       .run(channelId);
   }
 
-  #asAgentSees(channel: Row): AgentChannel {
+  /**
+   * `unanswered` marks what the agent hasn't heard or hasn't answered, for an agent that looks by
+   * itself. `unheard` marks and shows only what it hasn't heard, for a message to a session that
+   * remembers the rest.
+   */
+  #asAgentSees(
+    channel: Row,
+    news: "unheard" | "unanswered",
+  ): { channel: AgentChannel; hasNews: boolean; handed: Handed } {
     const id = String(channel["id"]);
     const rows = this.#db
       .prepare(
-        `SELECT author, author_kind AS kind, body, created_at, edited_by, editor_known, agent_saw,
+        `SELECT id, author, author_kind AS kind, body, created_at, edited_by, editor_known, agent_saw,
+           updated_at,
            CASE edited WHEN 1 THEN updated_at ELSE created_at END AS changed_at
          FROM messages WHERE thread_id = ? AND deleted = 0 AND body <> '' ORDER BY created_at, id`,
       )
@@ -796,7 +836,7 @@ export class Store {
     // The agent is called before GitHub has the comment, so what is still on its way counts too.
     const onTheWay = this.#db
       .prepare(
-        `SELECT sender AS author, sender_kind AS kind, body, created_at, created_at AS changed_at,
+        `SELECT id, sender AS author, sender_kind AS kind, body, created_at, created_at AS changed_at,
            agent_saw
          FROM outbox WHERE channel_id = ? AND state <> 'sent' ORDER BY created_at, rowid`,
       )
@@ -811,30 +851,43 @@ export class Store {
     const lastWord = shown
       .filter((row) => row["kind"] === "agent")
       .reduce((latest, row) => Math.max(latest, Number(row["created_at"])), 0);
+    const isUnheard = (row: Row) => Number(row["agent_saw"]) === 0;
     const lines = shown.map((row): AgentLine => {
       const fromMe = row["kind"] === "me";
-      const unanswered = Number(row["changed_at"]) > lastWord;
+      const unanswered = news === "unanswered" && Number(row["changed_at"]) > lastWord;
       return {
         author: String(row["author"]),
         fromMe,
         body: String(row["body"]),
         at: Number(row["created_at"]),
-        isNew: fromMe && (Number(row["agent_saw"]) === 0 || unanswered),
+        isNew: fromMe && (isUnheard(row) || unanswered),
       };
     });
-    this.#markSeen(id);
     const firstNew = lines.findIndex((line) => line.isNew);
-    const start = Math.max(0, (firstNew === -1 ? lines.length : firstNew) - CONTEXT_LINES);
+    const end = firstNew === -1 ? lines.length : firstNew;
+    let start = Math.max(0, end - CONTEXT_LINES);
+    if (news === "unheard") {
+      while (start < end && !shown.slice(start, end).every(isUnheard)) start += 1;
+    }
     return {
-      id,
-      repo: String(channel["repo"]),
-      number: Number(channel["number"]),
-      url: String(channel["url"]),
-      done: channel["status"] === "done",
-      canAnswer: channel["pass"] !== null,
-      lines: lines.slice(start),
-      earlier: start,
-      hidden: rows.length - trusted.length,
+      channel: {
+        id,
+        repo: String(channel["repo"]),
+        number: Number(channel["number"]),
+        url: String(channel["url"]),
+        done: channel["status"] === "done",
+        canAnswer: channel["pass"] !== null,
+        lines: lines.slice(start),
+        earlier: start,
+        hidden: rows.length - trusted.length,
+      },
+      hasNews: firstNew !== -1,
+      handed: {
+        messages: trusted
+          .filter(isUnheard)
+          .map((row) => ({ id: Number(row["id"]), updatedAt: Number(row["updated_at"]) })),
+        outbox: onTheWay.filter(isUnheard).map((row) => String(row["id"])),
+      },
     };
   }
 

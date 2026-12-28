@@ -147,6 +147,10 @@ const MIGRATIONS = [
   ALTER TABLE channels ADD COLUMN pass TEXT;
   ALTER TABLE channels ADD COLUMN pass_problem TEXT;
   `,
+  // What a call brings to a session, to count as heard once the session has it.
+  `
+  ALTER TABLE wakes ADD COLUMN handed TEXT NOT NULL DEFAULT '{"messages":[],"outbox":[]}';
+  `,
 ];
 
 export function openDb(path: string): Db {

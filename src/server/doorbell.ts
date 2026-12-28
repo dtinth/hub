@@ -4,8 +4,9 @@
  * A pairing never expires. It ends when this person removes it, or when another session takes the
  * name, as after a coordinator is replaced.
  *
- * A call carries no message, only "read your channels". So several calls become one, and one call
- * too many costs an agent a look and nothing else.
+ * A call has no text of its own. What the agent hasn't heard yet is put together when somebody
+ * takes the call, so several messages go in one call, in order. They count as heard once the session
+ * has them.
  */
 import { randomUUID } from "node:crypto";
 import type { Place } from "../shared/agents.ts";
@@ -35,6 +36,15 @@ const mayBecome = (next: WakeState) =>
     .join(", ")})`;
 const time = (value: unknown) => (value === null || value === undefined ? null : Number(value));
 const text = (value: unknown) => (typeof value === "string" ? value : null);
+
+/** The rows whose words a call brings. */
+export interface Handed {
+  messages: { id: number; updatedAt: number }[];
+  outbox: string[];
+}
+
+/** A call before its text is put together. */
+export type TakenCall = Omit<Call, "text"> & { agentId: number };
 
 export interface Paired {
   /** True when another session had this name until now. */
@@ -127,7 +137,7 @@ export class Doorbell {
    * Hands a box the calls for its own sessions, and for those in the cloud if it wakes them. The
    * box has to say how each one went, or it goes to whoever asks next.
    */
-  takeCalls(boxId: number, box: Pick<BoxReport, "host" | "cloud">): Call[] {
+  takeCalls(boxId: number, box: Pick<BoxReport, "host" | "cloud">): TakenCall[] {
     const now = this.#now();
     const lost = this.#db
       .prepare("SELECT id FROM wakes WHERE state = 'ringing' AND changed_at < ?")
@@ -139,17 +149,55 @@ export class Doorbell {
            session_id = (SELECT session_id FROM agents WHERE id = agent_id)
          WHERE ${mayBecome("ringing")} AND not_before <= ? AND agent_id IN
            (SELECT id FROM agents WHERE (place = 'box' AND box = ?) OR (place = 'cloud' AND ?))
-         RETURNING id, session_id,
+         RETURNING id, agent_id, session_id,
            (SELECT name FROM agents WHERE id = agent_id) AS agent,
            (SELECT place FROM agents WHERE id = agent_id) AS place`,
       )
       .all(now, boxId, now, box.host, box.cloud ? 1 : 0)
       .map((row) => ({
         id: String(row["id"]),
+        agentId: Number(row["agent_id"]),
         agent: String(row["agent"]),
         place: oneOf(row["place"], ["cloud", "box"]),
         session: String(row["session_id"]),
       }));
+  }
+
+  /** Takes down what a call brings, for when the session has it. */
+  noteHanded(id: string, handed: Handed): void {
+    this.#db.prepare("UPDATE wakes SET handed = ? WHERE id = ?").run(JSON.stringify(handed), id);
+  }
+
+  /** There was nothing to bring after all. */
+  drop(id: string): void {
+    this.#finish(id, "read", null);
+  }
+
+  /**
+   * The session has what this call brought, so the next one brings only what came later. Words that
+   * changed in the meantime are news again.
+   */
+  #noteHeard(id: string): void {
+    const row = this.#db.prepare("SELECT handed FROM wakes WHERE id = ?").get(id);
+    // Only `noteHanded` writes this.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const handed = JSON.parse(String(row?.["handed"])) as Handed;
+    const hear = this.#db.prepare(
+      "UPDATE messages SET agent_saw = 1 WHERE id = ? AND updated_at = ?",
+    );
+    for (const message of handed.messages) hear.run(message.id, message.updatedAt);
+    const hearOutbox = this.#db.prepare("UPDATE outbox SET agent_saw = 1 WHERE id = ?");
+    // GitHub may have confirmed it since, and then the comment stands for it.
+    const hearCopy = this.#db.prepare(
+      `UPDATE messages SET agent_saw = 1 WHERE edited = 0 AND id =
+         (SELECT m.id FROM outbox o JOIN channels c ON c.id = o.channel_id
+          JOIN messages m ON m.thread_id = c.thread_id AND m.external_id = o.external_id
+          WHERE o.id = ?)`,
+    );
+    for (const message of handed.outbox) {
+      hearOutbox.run(message);
+      hearCopy.run(message);
+    }
   }
 
   /** Takes down how a call went. False if the call has moved on, so that nothing changed. */
@@ -169,6 +217,7 @@ export class Doorbell {
       return true;
     }
     if (done.result === "rung") {
+      this.#noteHeard(done.id);
       this.#finish(done.id, "rung", null);
       return true;
     }

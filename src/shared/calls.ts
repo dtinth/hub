@@ -1,12 +1,14 @@
 /** What the hub and the program on each box say to each other. */
 import type { Place } from "./agents.ts";
 
-/** A call to pass on to one session. The program words it, so the hub can't put words in there. */
+/** A message to pass on to one session. */
 export interface Call {
   id: string;
   agent: string;
   place: Place["kind"];
   session: string;
+  /** What this person wrote, with where it comes from and how to answer. */
+  text: string;
 }
 
 /**

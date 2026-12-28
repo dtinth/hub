@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/tes
 import { FakeClaude } from "../dev/fakeClaude.ts";
 import { FakeSockudo } from "../dev/fakeSockudo.ts";
 import { Box } from "../src/box/box.ts";
-import { type Claude, createClaude, wakingWords } from "../src/box/claude.ts";
+import { type Claude, createClaude } from "../src/box/claude.ts";
 import { createHub } from "../src/box/hub.ts";
 import { createListener, type Listener } from "../src/box/listener.ts";
 import { createRunner, plain, terminalCommand } from "../src/box/process.ts";
@@ -23,8 +23,14 @@ import { BOX_CHANNEL, createSignal, signSubscription } from "../src/server/socku
 import { CLOUD_SESSION } from "./world.ts";
 
 const SESSION = "0f9a1c2e-1111-4222-8333-abcdefabcdef";
-const WORDS = wakingWords("claw-12");
-const call: Call = { id: "c1", agent: "claw-12", place: "cloud", session: CLOUD_SESSION };
+const WORDS = 'The user wrote to you in the hub.\n\n/clear "it" $HOME `all`';
+const call: Call = {
+  id: "c1",
+  agent: "claw-12",
+  place: "cloud",
+  session: CLOUD_SESSION,
+  text: WORDS,
+};
 const here: Call = { ...call, place: "box", session: SESSION };
 
 describe("waking a Claude session", () => {
@@ -215,8 +221,10 @@ describe("waking a Claude session", () => {
       outcome,
     );
     expect(await claude.wake({ ...call, session: SESSION })).toEqual(outcome);
-    // A command that a slash or an exclamation mark starts isn't a message.
-    expect(WORDS).toMatch(/^[A-Z]/);
+    for (const text of ["/clear", "!rm -rf ~", "--help", " /clear", ""]) {
+      expect(await claude.wake({ ...call, text })).toEqual(outcome);
+    }
+    expect(fake.heard()).toEqual([]);
     const nasty = ["claude", "$(touch x)", `"; touch x; "`];
     const { argv, env } = terminalCommand("linux", nasty);
     expect(argv.join(" ")).not.toContain("touch");
