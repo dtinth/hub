@@ -10,6 +10,16 @@ export interface FakeSession {
   running: boolean;
   /** It waits for an answer in its terminal. */
   asking: boolean;
+  /** It is in the middle of a turn. */
+  busy?: boolean;
+  /**
+   * `old`: it was started before an update, and `claude respawn` moves it over. `stuck`: it runs
+   * another build after that, too.
+   */
+  build?: "old" | "stuck";
+  /** How many more looks it takes until a restarted session is back. */
+  startsIn?: number;
+  restarts?: number;
 }
 
 export interface FakeState {

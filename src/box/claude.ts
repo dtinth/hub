@@ -10,8 +10,12 @@
  * - On this box, running: `claude --resume ID TEXT` hands the text to the running background session
  *   and then opens it. That needs a terminal, so this makes one and hangs up.
  *   https://code.claude.com/docs/en/sessions#resume-a-running-background-session
- * - On this box, stopped: `claude --resume ID --bg TEXT` goes on under the same ID, or in a copy, and
- *   then it says so.
+ *   After an update, a session may still run the build it was started with. Claude Code then refuses,
+ *   and `claude respawn` moves the session over. That restarts it, so it has to be idle.
+ *   https://code.claude.com/docs/en/agent-view#manage-sessions-from-the-shell
+ * - On this box, stopped: `claude --resume ID --bg TEXT` goes on under the same ID. If it was running
+ *   after all, Claude Code starts a copy of it and says so. A copy would answer beside the original,
+ *   so this stops the copy and wakes the original.
  *   https://code.claude.com/docs/en/agent-view#dispatch-an-agent-from-your-shell
  */
 import { homedir } from "node:os";
@@ -32,7 +36,12 @@ export interface Claude {
 
 const COMMAND_MS = 90_000;
 const HAND_OVER_MS = 60_000;
-const HANDED_OVER = /Sent your prompt|Your prompt was not sent/i;
+/** Claude Code breaks its lines to fit the terminal, so a space may be a new line. */
+const HANDED_OVER = /Sent\s+your\s+prompt|Your\s+prompt\s+was\s+not\s+sent/i;
+const OTHER_BUILD = /different\s+Claude\s+Code\s+build/i;
+/** How often, and how many times, to look whether a session is back after a restart. */
+const LOOK_EVERY_MS = 1000;
+const LOOKS = 30;
 
 /** One fixed sentence. Nothing from a comment or a title ever gets in here. */
 export function wakingWords(agent: string): string {
@@ -48,15 +57,24 @@ interface Session {
   kind: string | null;
   cwd: string | null;
   running: boolean;
+  /** Its turn is over and nothing of its own is going on, so a restart interrupts nothing. */
+  idle: boolean;
   /** It asked something in its terminal and takes nothing else until that is answered. */
   asking: boolean;
 }
 
-export function createClaude(run: Run, runInTerminal: RunInTerminal): Claude {
+export function createClaude(
+  run: Run,
+  runInTerminal: RunInTerminal,
+  wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+): Claude {
   async function sessions(): Promise<Session[]> {
     const { output } = await run(["agents", "--json", "--all"], { timeoutMs: COMMAND_MS });
     return readSessions(output);
   }
+
+  const find = async (session: string) =>
+    (await sessions()).find(({ sessionId }) => sessionId === session);
 
   async function wakeCloud(session: string, words: string): Promise<Outcome> {
     const { output, errors } = await run(
@@ -70,27 +88,64 @@ export function createClaude(run: Run, runInTerminal: RunInTerminal): Claude {
   }
 
   async function wakeHere(session: string, words: string): Promise<Outcome> {
-    const known = (await sessions()).find(({ sessionId }) => sessionId === session);
-    if (!known?.running) return wakeStopped(session, words, known?.cwd ?? homedir());
+    const known = await find(session);
+    if (known?.running) return wakeRunning(known, session, words);
+    const outcome = await wakeStopped(session, words, known?.cwd ?? homedir());
+    if (outcome !== "it is running") return outcome;
+    const now = await find(session);
+    return now?.running
+      ? wakeRunning(now, session, words)
+      : later("The session was still stopping. The hub tries again.");
+  }
+
+  async function wakeRunning(known: Session, session: string, words: string): Promise<Outcome> {
     if (known.kind !== "background") {
       // A second Claude would write into the same conversation.
       return later("The session is open in a terminal. Type /bg there, and the hub can wake it.");
     }
     if (known.asking) return later("The session waits for your answer in claude agents.");
-    return wakeRunning(session, words);
+    const seen = await handOver(session, words);
+    if (seen === null) return { result: "rung" };
+    if (!OTHER_BUILD.test(seen)) return later(seen);
+
+    // It may have started a turn since the first look, and a restart would cut that off.
+    const now = await find(session);
+    if (!now?.idle || now.id === null) {
+      return later("It runs an older build of Claude Code, and is busy. It has to finish first.");
+    }
+    const { code, output, errors } = await run(["respawn", now.id], { timeoutMs: COMMAND_MS });
+    if (code !== 0) return later(firstLine(errors || output));
+    for (let look = 0; look < LOOKS; look++) {
+      if ((await find(session))?.idle) {
+        const again = await handOver(session, words);
+        return again === null ? { result: "rung" } : later(again);
+      }
+      await wait(LOOK_EVERY_MS);
+    }
+    return later("It was restarted to get the current build of Claude Code, and isn't back yet.");
   }
 
-  async function wakeRunning(session: string, words: string): Promise<Outcome> {
+  /** Gives a running session its next turn. Null when it has it, otherwise the reason. */
+  async function handOver(session: string, words: string): Promise<string | null> {
     const seen = await runInTerminal(["--resume", session, words], {
       until: HANDED_OVER,
       timeoutMs: HAND_OVER_MS,
     });
     // Whichever comes first counts. What follows is the session's own screen, with anything on it.
-    if (/^sent/i.test(seen.match(HANDED_OVER)?.[0] ?? "")) return { result: "rung" };
-    return later(firstLine(seen) || "The running session didn't take the message.");
+    if (/^sent/i.test(seen.match(HANDED_OVER)?.[0] ?? "")) return null;
+    const reason = seen
+      .replace(/\s+/g, " ")
+      .replace(/^ ?Sending your prompt to [^…]*… ?/, "")
+      // From here on it is advice for somebody at a terminal.
+      .replace(/ Run `claude attach.*$/, "");
+    return firstLine(reason) || "The running session didn't take the message.";
   }
 
-  async function wakeStopped(session: string, words: string, cwd: string): Promise<Outcome> {
+  async function wakeStopped(
+    session: string,
+    words: string,
+    cwd: string,
+  ): Promise<Outcome | "it is running"> {
     const { code, output, errors } = await run(["--resume", session, "--bg", words], {
       timeoutMs: COMMAND_MS,
       cwd,
@@ -99,12 +154,13 @@ export function createClaude(run: Run, runInTerminal: RunInTerminal): Claude {
       const problem = firstLine(errors || output);
       return /No conversation found|not trusted/i.test(problem) ? failed(problem) : later(problem);
     }
-    if (!/^note:/m.test(output + errors)) return { result: "rung" };
-    const short = output.match(/backgrounded\W+([0-9a-f]{6,})/)?.[1];
-    const copy = (await sessions()).find(({ id }) => id !== null && id === short)?.sessionId;
-    return copy && isSessionId("box", copy)
-      ? { result: "rung", session: copy }
-      : { result: "rung" };
+    if (!/^note:.*copy/m.test(output + errors)) return { result: "rung" };
+    const copy = output.match(/^backgrounded\W+([0-9a-f]{6,})/m)?.[1];
+    const stopped = copy !== undefined && (await run(["stop", copy], { timeoutMs: COMMAND_MS }));
+    if (stopped && stopped.code === 0) return "it is running";
+    return later(
+      `A copy of the session was started by mistake. Stop it: claude stop ${copy ?? ""}`,
+    );
   }
 
   return {
@@ -164,6 +220,8 @@ function readSessions(output: string): Session[] {
     kind: text(entry["kind"]),
     cwd: text(entry["cwd"]),
     running: typeof entry["pid"] === "number",
+    idle:
+      entry["status"] === "idle" && entry["state"] !== "working" && entry["state"] !== "blocked",
     asking: entry["status"] === "waiting",
   }));
 }

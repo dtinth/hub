@@ -107,6 +107,7 @@ node hub-box.mjs service                         # prints a service for systemd
 - **Which sessions it can wake:** any in the cloud that this Claude account can see, and background sessions on the box, the ones that `claude agents` lists. A session that is open in a plain terminal has to go to the background first, with `/bg`.
 - **What it says to them** is one fixed sentence, "The hub has something new for you". The words of your message only reach the agent when it reads them from the hub.
 - **Its Claude sign-in can end,** and then it can't wake anyone until you renew it with `claude auth login`. The page says so a week before, if Claude Code knows the date. Your messages wait in the meantime.
+- **After an update of Claude Code,** a running session keeps its older build, and can't be woken like that. The program then restarts it with `claude respawn` once it is idle. A session in the middle of work is left alone, and the page says so.
 - **If it is off,** the page says that too, and calls wait until it is back.
 
 ## Rules worth knowing

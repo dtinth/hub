@@ -36,7 +36,7 @@ describe("waking a Claude session", () => {
     fake = new FakeClaude();
     vi.stubEnv("FAKE_CLAUDE", fake.folder);
     const { run, runInTerminal } = createRunner(fake.command);
-    claude = createClaude(run, runInTerminal);
+    claude = createClaude(run, runInTerminal, async () => {});
   });
   afterEach(() => void vi.unstubAllEnvs());
 
@@ -68,17 +68,56 @@ describe("waking a Claude session", () => {
     expect(fake.state.sessions).toMatchObject([{ id: SESSION, running: true }]);
   });
 
-  test("a session that starts between the look and the wake-up goes on in a copy", async () => {
-    fake.set({ sessions: [{ ...session, running: false }] });
+  test("a session that wasn't stopped after all gets the call itself, and its copy is stopped", async () => {
+    // The list doesn't show it as running yet, or any more.
+    fake.set({ sessions: [{ ...session, startsIn: 1 }] });
+    expect(await claude.wake(here)).toEqual({ result: "rung" });
+    const [original, copy] = fake.state.sessions;
+    expect(original).toMatchObject({ id: SESSION, running: true });
+    expect(copy).toMatchObject({ running: false });
+    expect(fake.heard().at(-1)).toEqual({ session: SESSION, text: WORDS });
+  });
+
+  test("a session that is still stopping gets the call later, and no copy goes on", async () => {
+    fake.set({ sessions: [{ ...session, startsIn: 5 }] });
+    expect(await claude.wake(here)).toMatchObject({ result: "later" });
+    expect(fake.state.sessions.map(({ running }) => running)).toEqual([true, false]);
+    expect(fake.heard().filter((heard) => heard.session === SESSION)).toEqual([]);
+  });
+
+  test("a copy that can't be stopped is named on the page", async () => {
+    fake.set({ sessions: [{ ...session, startsIn: 1 }] });
     const { run, runInTerminal } = createRunner(fake.command);
-    const late = createClaude(async (args, options) => {
-      if (args.includes("--bg")) fake.set({ sessions: [session] });
-      return run(args, options);
-    }, runInTerminal);
-    const outcome = await late.wake(here);
-    const copy = fake.state.sessions[1]!.id;
-    expect(outcome).toEqual({ result: "rung", session: copy });
-    expect(fake.heard()).toEqual([{ session: copy, text: WORDS }]);
+    const stuck = createClaude(
+      async (args, options) =>
+        args[0] === "stop" ? { code: 1, output: "", errors: "no" } : run(args, options),
+      runInTerminal,
+    );
+    const copy = () => fake.state.sessions[1]!.id.slice(0, 8);
+    expect(await stuck.wake(here)).toEqual({
+      result: "later",
+      problem: `A copy of the session was started by mistake. Stop it: claude stop ${copy()}`,
+    });
+  });
+
+  test("a restarted session that isn't back yet gets the call later, not a copy", async () => {
+    fake.set({ sessions: [{ ...session, build: "old" }] });
+    const { run, runInTerminal } = createRunner(fake.command);
+    const slow = createClaude(
+      async (args, options) => {
+        const ran = await run(args, options);
+        if (args[0] === "respawn") fake.set({ sessions: [{ ...session, startsIn: 1000 }] });
+        return ran;
+      },
+      runInTerminal,
+      async () => {},
+    );
+    expect(await slow.wake(here)).toMatchObject({
+      result: "later",
+      problem: expect.stringContaining("isn't back yet") as string,
+    });
+    expect(fake.heard()).toEqual([]);
+    expect(fake.state.sessions).toHaveLength(1);
   });
 
   test("a session that is open in a terminal, or asks something, is left alone", async () => {
@@ -104,6 +143,40 @@ describe("waking a Claude session", () => {
       problem: expect.stringContaining("not sent") as string,
     });
     expect(fake.heard()).toEqual([]);
+  });
+
+  test("an idle session that runs an older build is restarted, and gets the call", async () => {
+    fake.set({ sessions: [{ ...session, build: "old" }] });
+    expect(await claude.wake(here)).toEqual({ result: "rung" });
+    expect(fake.heard()).toEqual([{ session: SESSION, text: WORDS }]);
+    expect(fake.state.sessions).toMatchObject([{ id: SESSION, restarts: 1 }]);
+  });
+
+  test("a session that is at work on an older build isn't cut off", async () => {
+    fake.set({ sessions: [{ ...session, build: "old", busy: true }] });
+    expect(await claude.wake(here)).toMatchObject({
+      result: "later",
+      problem: expect.stringContaining("has to finish first") as string,
+    });
+    expect(fake.heard()).toEqual([]);
+    expect(fake.state.sessions[0]?.restarts).toBeUndefined();
+  });
+
+  test("a restart that doesn't help is tried once, and the page gets the reason", async () => {
+    fake.set({ sessions: [{ ...session, build: "stuck" }] });
+    expect(await claude.wake(here)).toEqual({
+      result: "later",
+      problem:
+        '"a session" is running in the background (0f9a1c2e). Your prompt was not sent to it: it runs a different Claude Code build.',
+    });
+    expect(fake.heard()).toEqual([]);
+    expect(fake.state.sessions[0]?.restarts).toBe(1);
+  });
+
+  test("a busy session on the right build gets the call as its next turn", async () => {
+    fake.set({ sessions: [{ ...session, busy: true }] });
+    expect(await claude.wake(here)).toEqual({ result: "rung" });
+    expect(fake.state.sessions[0]?.restarts).toBeUndefined();
   });
 
   test("what only I can fix isn't tried again by itself", async () => {

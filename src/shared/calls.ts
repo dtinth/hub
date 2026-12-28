@@ -12,13 +12,11 @@ export interface Call {
 /**
  * How a call went.
  *
- * - `rung`: the session has it. `session` is set when Claude went on in a copy with another ID.
+ * - `rung`: the session has it.
  * - `later`: not now, but it may work later.
  * - `failed`: it won't work until somebody changes something.
  */
-export type Outcome =
-  | { result: "rung"; session?: string }
-  | { result: "later" | "failed"; problem: string };
+export type Outcome = { result: "rung" } | { result: "later" | "failed"; problem: string };
 
 /** What a box says about itself with every question. */
 export interface BoxReport {
