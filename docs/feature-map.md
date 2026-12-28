@@ -65,8 +65,20 @@ When you add or change a feature, update its row. A row without a test is a bug.
 | Wrong settings stop the start, with every problem listed |                   | `config.ts` | "every problem is listed at once"                                                                                                                        |
 | Usable by keyboard and screen reader                     | Every screen      | `src/web`   | "sign in, make channels, answer an agent"                                                                                                                |
 
+## A session on my own computer
+
+A trial, with Claude Code's mod in `mod`.
+
+| Feature                                                 | How you get there | Code                    | Tests                                                                                                                                                                                                               |
+| ------------------------------------------------------- | ----------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tie a session to a channel                              | `/hub` and a link | `mod/hooks/register.ts` | "a message in the hub starts a turn in the session, and the answer goes back", "a link that can't be followed says why and changes nothing", "a link may be the short form, a pull request, or have the hub's host" |
+| A message waits while Claude works, and isn't lost      |                   | `register.look`         | "messages written while Claude works wait, and arrive in order", "a message isn't lost when the user stops the turn it waits for", "trouble on the way shows, loses nothing and ends by itself"                     |
+| Only my own words start a turn                          |                   | `thread.newsFor`        | "only the user's own words start a turn"                                                                                                                                                                            |
+| The tie outlasts a restart, `/clear` and other sessions |                   | `register.pickUp`       | "a restarted session goes on, and gets what was written in between, once", "another session on the same computer hears nothing", "/clear keeps it, and /resume takes the other session's", "/hub off ends it"       |
+
 ## Known limits
 
+- CI loads the mod in the real Claude Code, but without a sign-in, so no test has seen a message start a real turn.
 - Reviews and comments on lines of a pull request aren't copied.
 - The hub can only catch up while the page is open, because the GitHub sign-in stays in the browser.
 - The tests use a stand-in for Sockudo that checks signatures the way Pusher's protocol describes. No test talks to a real Sockudo or to GitHub itself.

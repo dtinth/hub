@@ -1,0 +1,12 @@
+{
+  "name": "dtinth-hub",
+  "description": "What connects Claude Code to the hub",
+  "owner": { "name": "dtinth" },
+  "plugins": [
+    {
+      "name": "hub-channel",
+      "source": "./mod",
+      "description": "Ties a session on your own computer to a channel of the hub"
+    }
+  ]
+}

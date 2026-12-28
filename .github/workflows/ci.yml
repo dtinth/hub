@@ -60,6 +60,31 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
 
+  mod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - run: npm install -g @anthropic-ai/claude-code@2.1.358
+      - run: claude plugin validate . && claude plugin validate mod
+      - name: Try the mod in Claude Code's own test kit
+        run: claude plugin test mod
+      - name: Install it the way a person does
+        run: |
+          claude plugin install hub-channel --marketplace "$PWD"
+          claude plugin list | grep -A4 hub-channel
+      - name: Ask it something in a real process
+        run: claude -p "/hub" | tee /dev/stderr | grep "follows no channel"
+      - name: Tie a session, and find it tied in the next process
+        run: |
+          mkdir bin && ln -s "$PWD/dev/fakeClawCommand.sh" bin/claw && export PATH="$PWD/bin:$PATH"
+          session=$(cat /proc/sys/kernel/random/uuid)
+          claude -p "/hub dtinth/hub#2" --session-id "$session" | tee /dev/stderr | grep "from now on"
+          claude -p "/hub" --resume "$session" | tee /dev/stderr | grep "follows https://github.com/dtinth/hub/issues/2"
+          claude -p "/hub" | tee /dev/stderr | grep "follows no channel"
+
   image:
     runs-on: ubuntu-latest
     steps:

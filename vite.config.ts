@@ -13,6 +13,15 @@ const TEST_CODE = {
   group: ["**/dev/**", "**/test/**", "**/e2e/**"],
   message: "Shipped code must not depend on the stand-ins or the tests.",
 };
+const MOD_CODE = {
+  group: ["**/mod/**"],
+  message: "The mod runs inside Claude Code. Put what both need in src/shared.",
+};
+/** The mod is copied to a computer by itself, and runs where Node isn't. */
+const OUTSIDE_THE_MOD = {
+  regex: "^([^.]|\\.\\.)",
+  message: "Claude Code loads only the mod's own files. It has no Node and no packages.",
+};
 const NO_FETCH = {
   name: "fetch",
   message:
@@ -26,6 +35,10 @@ const NO_TIMERS = ["setTimeout", "setInterval", "requestAnimationFrame"].map((na
   name,
   message:
     "A timer in a component usually hides a missing state. Derive it, or write a hook in src/web/hooks.",
+}));
+const NO_MOD_GLOBALS = ["fetch", "setTimeout", "setInterval", "process", "console"].map((name) => ({
+  name,
+  message: "A mod doesn't have this. Use $.process, $.clock, $.http or $.ui.",
 }));
 const NO_REVEAL = {
   property: "reveal",
@@ -53,6 +66,8 @@ export default defineConfig({
   },
   fmt: { printWidth: 100 },
   lint: {
+    // Claude Code's own test kit runs these. Its types aren't in this repository.
+    ignorePatterns: ["mod/tests/**"],
     options: { typeAware: true, typeCheck: true, denyWarnings: true },
     plugins: ["typescript", "unicorn", "oxc", "react", "import"],
     categories: { correctness: "error", suspicious: "error", perf: "error" },
@@ -77,7 +92,7 @@ export default defineConfig({
       {
         files: ["src/web/**"],
         rules: {
-          "no-restricted-imports": ["error", { patterns: [SERVER_CODE, TEST_CODE] }],
+          "no-restricted-imports": ["error", { patterns: [SERVER_CODE, MOD_CODE, TEST_CODE] }],
           "no-restricted-globals": ["error", NO_FETCH, ...NO_STORAGE],
         },
       },
@@ -110,12 +125,24 @@ export default defineConfig({
       { files: ["src/web/components/Markdown.tsx"], rules: { "react/no-danger": "off" } },
       {
         files: ["src/server/**"],
-        rules: { "no-restricted-imports": ["error", { patterns: [PAGE_CODE, TEST_CODE] }] },
+        rules: {
+          "no-restricted-imports": ["error", { patterns: [PAGE_CODE, MOD_CODE, TEST_CODE] }],
+        },
       },
       {
         files: ["src/shared/**"],
         rules: {
-          "no-restricted-imports": ["error", { patterns: [SERVER_CODE, PAGE_CODE, TEST_CODE] }],
+          "no-restricted-imports": [
+            "error",
+            { patterns: [SERVER_CODE, PAGE_CODE, MOD_CODE, TEST_CODE] },
+          ],
+        },
+      },
+      {
+        files: ["mod/hooks/**"],
+        rules: {
+          "no-restricted-imports": ["error", { patterns: [OUTSIDE_THE_MOD] }],
+          "no-restricted-globals": ["error", ...NO_MOD_GLOBALS],
         },
       },
       {
@@ -138,7 +165,7 @@ export default defineConfig({
     include: ["test/**/*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",
-      include: ["src/server/**", "src/shared/**"],
+      include: ["src/server/**", "src/shared/**", "mod/hooks/**"],
       // main.ts only starts things. The browser tests and the image job run it for real.
       exclude: ["src/server/main.ts"],
       reporter: ["text"],
