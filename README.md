@@ -85,6 +85,23 @@ For a repository where claw isn't installed, the open channel asks GitHub once a
 - **Done** goes quiet until an agent or I write again.
 - **Not copied yet:** reviews and comments on lines of a pull request.
 
+## A session on my own computer
+
+A trial. The mod in [`mod`](mod) ties a running Claude Code session to a channel. What I write there starts a turn in the session, and Claude answers there as the bot.
+
+It needs Claude Code 2.1.299 or later, `gh`, and [`claw`](https://github.com/dtinth/claw) with a grant for the repository.
+
+```sh
+claude plugin install hub-channel --marketplace dtinth/hub
+```
+
+Then, in a session, `/hub` and the link to the channel's issue. The tie lasts as long as the session, also when the session restarts. `/hub` alone says how it is, and `/hub off` ends it.
+
+- **It asks GitHub every five seconds,** through claw. The hub isn't involved yet, so this works with the hub as it is deployed.
+- **While Claude works, a message waits** for the end of the turn.
+- **After I stop a turn with Esc,** messages wait until I type something in the session. That is Claude Code's rule for every mod.
+- **It runs inside the session.** When the session's process has stopped, nothing listens. What I wrote meanwhile arrives when the session runs again.
+
 ## Work on it
 
 It needs Node 22.18 or later and pnpm.

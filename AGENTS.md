@@ -14,12 +14,13 @@ All of them run in CI, which also builds the image and starts it.
 
 ## Where things go
 
-| Folder       | Holds                                   | May import   |
-| ------------ | --------------------------------------- | ------------ |
-| `src/shared` | Types and pure functions for both sides | Nothing else |
-| `src/server` | The hub                                 | `src/shared` |
-| `src/web`    | The page                                | `src/shared` |
-| `dev`        | Stand-ins for GitHub, claw and Sockudo  | Anything     |
+| Folder       | Holds                                   | May import    |
+| ------------ | --------------------------------------- | ------------- |
+| `src/shared` | Types and pure functions for both sides | Nothing else  |
+| `src/server` | The hub                                 | `src/shared`  |
+| `src/web`    | The page                                | `src/shared`  |
+| `mod`        | What runs inside Claude Code on a box   | Its own files |
+| `dev`        | Stand-ins for GitHub, claw and Sockudo  | Anything      |
 
 Lint enforces this. `docs/feature-map.md` says where each feature lives, `docs/states.md` draws the states.
 
