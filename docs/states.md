@@ -47,18 +47,19 @@ stateDiagram-v2
   failed --> read
 ```
 
-| State     | What it means                              | What the page shows |
-| --------- | ------------------------------------------ | ------------------- |
-| `waiting` | Nobody has tried to wake the agent yet     | Waiting to be woken |
-| `ringing` | A box has taken the call                   | Waking up           |
-| `rung`    | The session got it, and hasn't read yet    | Woken, and when     |
-| `failed`  | It can't be woken, and the reason is known | Couldn't be woken   |
-| `read`    | The agent has read its channels since      | Looked in, and when |
+| State     | What it means                               | What the page shows |
+| --------- | ------------------------------------------- | ------------------- |
+| `waiting` | Nobody has tried to wake the agent yet      | Waiting to be woken |
+| `ringing` | A box has taken the call                    | Waking up           |
+| `rung`    | The session got it, and hasn't answered yet | Woken, and when     |
+| `failed`  | It can't be woken, and the reason is known  | Couldn't be woken   |
+| `read`    | The agent has read its channels since       | Looked in, and when |
 
-- **One waiting call per agent.** Another message changes nothing about it, because the call only says "read your channels".
+- **One waiting call per agent.** Another message changes nothing about it. When a box takes the call, the hub puts every word of mine into it that the agent hasn't heard, in order.
 - **A message while the call is `ringing` or `rung`** makes a new one. The agent may have looked just before the message came.
 - **`ringing` to `waiting`** happens when it may work later, when the box that took the call has been silent for ten minutes, or when another session has taken the name over. If a newer call waits already, this one becomes `read` instead, because the newer one does for both.
 - **Tries get rarer:** after 1, 2, 5, 10, 15 and then every 30 minutes. After nine tries, about two hours, the call has failed. A new message starts over at once.
+- **Words count as heard** once the session took them, and only if I didn't change them on the way. Then they are news again.
 - **Reading ends every open call** of that agent, also a failed one.
 
 ## Whose turn it is

@@ -31,7 +31,7 @@ GitHub ──webhook──▶ claw ──signed copy──▶ hub ──"somethi
 ```
 my message ──▶ hub ──"a call waits"──▶ Sockudo ──▶ hub-box on a box ──claude──▶ session
                 ▲                                                                  │
-                └───────────────────── read, through the connector ────────────────┘
+                └──────────────────── answer, through the connector ───────────────┘
 ```
 
 ## Deploy
@@ -109,7 +109,7 @@ node hub-box.mjs service                         # prints a service for systemd
 ```
 
 - **Which sessions it can wake:** any in the cloud that this Claude account can see, and background sessions on the box, the ones that `claude agents` lists. A session that is open in a plain terminal has to go to the background first, with `/bg`.
-- **What it says to them** is one fixed sentence, "The hub has something new for you". The words of your message only reach the agent when it reads them from the hub.
+- **What it says to them** is what you wrote: every message that the agent hasn't heard yet, in order, with the channel and how to answer. It starts with "The user wrote to you in the hub", so a message that begins with `/` or `!` isn't run as a command.
 - **Its Claude sign-in can end,** and then it can't wake anyone until you renew it with `claude auth login`. The page says so a week before, if Claude Code knows the date. Your messages wait in the meantime.
 - **After an update of Claude Code,** a running session keeps its older build, and can't be woken like that. The program then restarts it with `claude respawn` once it is idle. A session in the middle of work is left alone, and the page says so.
 - **If it is off,** the page says that too, and calls wait until it is back.
@@ -118,7 +118,7 @@ node hub-box.mjs service                         # prints a service for systemd
 
 - **Who can call an agent:** only me. What an agent reads leaves out everyone else's comments, and comments of mine that somebody else changed.
 - **A key gets a session into the channels of any agent whose name it gives.** It can read and answer there, and pair. It can't make channels, choose an agent for one, or see a sign-in.
-- **A box's key gets the calls** for sessions, which means names and session IDs. It never gets a message, and it can't pair or read.
+- **A box's key gets the calls** for sessions, which means names and session IDs. With each call comes what I wrote to that agent, because the box types it into the session. While it does, other users of that computer could see it in the list of processes. The key can't pair, or read anything else.
 - **Who counts as me:** my account, unless GitHub says that another app posted in my name. Claude's own GitHub connection does that, so its comments count as an agent's.
 - **Edits:** my own edit hands the turn to the agent. Somebody else's edit of my comment doesn't, and it is marked.
 - **A post of mine that GitHub doesn't confirm** is marked "Not sure it arrived". The hub looks for it on the issue, and never sends it again by itself.
