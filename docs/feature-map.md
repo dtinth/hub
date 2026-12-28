@@ -78,8 +78,7 @@ A trial, with Claude Code's mod in `mod`.
 
 ## Known limits
 
-- The mod has run in Claude Code's own test kit and against a stand-in for a session, not in a real session yet.
-
+- CI loads the mod in the real Claude Code, but without a sign-in, so no test has seen a message start a real turn.
 - Reviews and comments on lines of a pull request aren't copied.
 - The hub can only catch up while the page is open, because the GitHub sign-in stays in the browser.
 - The tests use a stand-in for Sockudo that checks signatures the way Pusher's protocol describes. No test talks to a real Sockudo or to GitHub itself.
