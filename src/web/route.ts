@@ -1,7 +1,7 @@
 /** Which screen is open, kept in the address so that links and the back button work. */
 import { atom } from "nanostores";
 import { readCode } from "../shared/sessions.ts";
-import { parseThreadRef, type ThreadRef } from "../shared/text.ts";
+import { parseThreadRef, type ThreadRef } from "../shared/threads.ts";
 
 export type Route =
   | { screen: "list" }
@@ -10,7 +10,7 @@ export type Route =
   /** Without a code, the page asks for one. */
   | { screen: "pair"; code: string | null }
   | { screen: "channel"; id: string }
-  /** An address copied from GitHub or claw with only the host changed. */
+  /** An address copied from GitHub, claw or dev-null.sh with only the host changed. */
   | { screen: "thread"; ref: ThreadRef };
 
 export function parseRoute(path: string): Route {

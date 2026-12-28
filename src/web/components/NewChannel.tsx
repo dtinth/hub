@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
-import type { ThreadRef } from "../../shared/text.ts";
-import { parseThreadRef } from "../../shared/text.ts";
-import { createChannel } from "../hub.ts";
+import { useStore } from "@nanostores/react";
+import { parseThreadRef, threadLabel, type ThreadRef } from "../../shared/threads.ts";
+import { $me, createChannel } from "../hub.ts";
 import { PageLink } from "./Sidebar.tsx";
 import { BackIcon } from "./icons.tsx";
 import { useAction } from "../hooks/useAction.ts";
@@ -10,7 +10,9 @@ export function NewChannel({ thread }: { thread?: ThreadRef }) {
   const [typed, setTyped] = useState("");
   const [name, setName] = useState("");
   const { busy, problem, run } = useAction();
-  const link = thread ? `${thread.repo}#${thread.number}` : typed;
+  const me = useStore($me);
+  const devNull = typeof me !== "string" && me.devNull;
+  const link = !thread ? typed : thread.source === "github" ? threadLabel(thread) : thread.root;
   const ref = parseThreadRef(link);
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -24,12 +26,10 @@ export function NewChannel({ thread }: { thread?: ThreadRef }) {
       <form onSubmit={submit}>
         <h1>{thread ? "Make this a channel?" : "New channel"}</h1>
         {thread ? (
-          <p className="hint">
-            {thread.repo}#{thread.number} doesn't have a channel yet.
-          </p>
+          <p className="hint">{threadLabel(thread)} doesn't have a channel yet.</p>
         ) : (
           <label>
-            GitHub issue or pull request
+            GitHub issue or pull request{devNull && ", or a commit on dev-null.sh"}
             <input
               type="text"
               inputMode="url"
@@ -47,7 +47,7 @@ export function NewChannel({ thread }: { thread?: ThreadRef }) {
           <input
             type="text"
             maxLength={80}
-            placeholder="The issue's title, unless you type one"
+            placeholder="Its title, unless you type one"
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
@@ -58,7 +58,7 @@ export function NewChannel({ thread }: { thread?: ThreadRef }) {
           </p>
         )}
         <button type="submit" className="button primary" disabled={busy || !ref}>
-          {busy ? "Reading the issue…" : "Create channel"}
+          {busy ? "Reading it…" : "Create channel"}
         </button>
       </form>
     </div>

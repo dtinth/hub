@@ -1,6 +1,8 @@
 /**
  * Everything the hub remembers, and the rules for it.
  *
+ * It knows threads on GitHub and on dev-null.sh, and treats their messages alike.
+ *
  * The same comment can arrive three ways: forwarded by claw (more than once, and late), fetched
  * from GitHub, and as GitHub's answer when the hub posts it. All three end in `receive` or
  * `settle`, which decide what is new, so nothing is shown twice and no agent is called twice.
@@ -22,6 +24,7 @@ import type {
 import type { Place } from "../shared/agents.ts";
 import type { BoxReport } from "../shared/calls.ts";
 import type { SessionReport } from "../shared/sessions.ts";
+import { type Source, threadKey, type ThreadRef } from "../shared/threads.ts";
 import { passForFile } from "./claw.ts";
 import { type Db, transaction } from "./db.ts";
 import { Pairings } from "./pairings.ts";
@@ -29,24 +32,21 @@ import { Doorbell, type Handed, type Paired, type TakenCall } from "./doorbell.t
 import { Secret } from "./secret.ts";
 import { oneOf } from "./unknown.ts";
 
-export interface ThreadInfo {
-  repo: string;
-  number: number;
-  kind: "issue" | "pull";
-  title: string;
-  url: string;
-  state: "open" | "closed" | "merged";
-  private: boolean;
+export type ThreadInfo = ThreadView & {
+  /** GitHub tells the two apart in its own addresses. */
+  kind: "issue" | "pull" | null;
   /** GitHub's own "last changed" time, so that late news can't undo newer news. */
   updatedAt: number;
-}
+};
 
 export interface IncomingMessage {
-  /** The comment's ID, or `body` for the text of the issue itself. */
+  /** The comment's or commit's ID, or `body` for the text of the issue itself. */
   externalId: string;
   author: string;
   authorKind: AuthorKind;
   body: string;
+  /** Pictures that aren't part of the text. */
+  images?: string[];
   url: string;
   createdAt: number;
   updatedAt: number;
@@ -77,16 +77,16 @@ export interface OutboxRow extends Omit<OutboxView, "state"> {
   state: OutboxState;
   channelId: string;
   attemptedAt: number | null;
+  /** On dev-null.sh, the commit that an answer goes under. */
+  replyTo: string | null;
 }
 
-export interface ChannelTarget {
+export type ChannelTarget = ThreadRef & {
   id: string;
   threadId: number;
-  repo: string;
-  number: number;
   syncedAt: number | null;
   readUpTo: number;
-}
+};
 
 /** One line of a conversation, as an agent gets to see it. */
 export interface AgentLine {
@@ -101,8 +101,7 @@ export interface AgentLine {
 /** A channel, as its agent gets to see it: this person's words and the agents', and nobody else's. */
 export interface AgentChannel {
   id: string;
-  repo: string;
-  number: number;
+  source: Source;
   url: string;
   done: boolean;
   lines: AgentLine[];
@@ -139,7 +138,7 @@ const CONTEXT_LINES = 6;
 const OTHER_KEPT_MS = 30 * 24 * 60 * 60_000;
 const SENT_KEPT_MS = 30 * 24 * 60 * 60_000;
 
-const SELECT_TARGET = `SELECT c.id, c.thread_id, c.read_upto, t.repo, t.number, t.synced_at
+const SELECT_TARGET = `SELECT c.id, c.thread_id, c.read_upto, t.source, t.key, t.repo, t.number, t.synced_at
   FROM channels c JOIN threads t ON t.id = c.thread_id`;
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
@@ -168,19 +167,48 @@ export class Store {
   receive(thread: ThreadInfo, message: IncomingMessage, occasion: Occasion): Received {
     return transaction(this.#db, () => {
       const threadId = this.#saveThread(thread);
-      const channel = this.#channelOfThread(threadId);
-      // A fetch replays history, so it isn't activity unless the message turns out to be new.
-      if (occasion.type !== "fetched") this.#noteActivity(threadId, message);
-      if (!channel) return { change: "no_channel", callsAgent: false };
-      const known = this.#db
-        .prepare("SELECT * FROM messages WHERE thread_id = ? AND external_id = ?")
-        .get(threadId, message.externalId);
-      const received = known
-        ? this.#receiveKnown(channel, known, message, occasion)
-        : this.#receiveNew(channel, threadId, message, occasion);
-      if (received.callsAgent) this.doorbell.ring(String(channel["id"]));
-      return received;
+      return this.#receiveIn(threadId, message, occasion);
     });
+  }
+
+  /**
+   * Takes in one commit of dev-null.sh. `path` is the commits above it and the commit itself, the
+   * topmost first. A channel can start at any of them, also below another one, and then the nearest
+   * one gets the message. A commit outside every channel leaves nothing behind.
+   */
+  receiveCommit(
+    path: string[],
+    message: IncomingMessage,
+    occasion: "created" | "fetched",
+  ): Received {
+    return transaction(this.#db, () => {
+      const rows = this.#db
+        .prepare(
+          `SELECT t.id, t.key FROM threads t JOIN channels c ON c.thread_id = t.id
+           WHERE t.source = 'devnull' AND t.key IN (SELECT value FROM json_each(?))`,
+        )
+        .all(JSON.stringify(path));
+      const nearest = rows
+        .toSorted((a, b) => path.indexOf(String(a["key"])) - path.indexOf(String(b["key"])))
+        .at(-1);
+      if (!nearest) return { change: "no_channel", callsAgent: false };
+      return this.#receiveIn(Number(nearest["id"]), message, { type: occasion });
+    });
+  }
+
+  #receiveIn(threadId: number, message: IncomingMessage, occasion: Occasion): Received {
+    const channel = this.#channelOfThread(threadId);
+    // A fetch replays history, so it isn't activity unless the message turns out to be new.
+    if (occasion.type !== "fetched") this.#noteActivity(threadId, message);
+    if (!channel) return { change: "no_channel", callsAgent: false };
+    const known = this.#db
+      .prepare("SELECT * FROM messages WHERE thread_id = ? AND external_id = ?")
+      .get(threadId, message.externalId);
+    const received = known
+      ? this.#receiveKnown(channel, known, message, occasion)
+      : this.#receiveNew(channel, threadId, message, occasion);
+    if (received.callsAgent) this.doorbell.ring(String(channel["id"]));
+    return received;
   }
 
   #receiveNew(
@@ -319,11 +347,12 @@ export class Store {
   }
 
   #saveThread(thread: ThreadInfo): number {
-    const key = `${thread.repo.toLowerCase()}#${thread.number}`;
+    const key = threadKey(thread);
+    const { repo, number } = thread.source === "github" ? thread : { repo: null, number: null };
     const row = this.#db
       .prepare(
         `INSERT INTO threads (source, key, repo, number, kind, title, url, state, private, updated_at)
-         VALUES ('github', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (source, key) DO UPDATE SET
            repo = excluded.repo, kind = excluded.kind, title = excluded.title, url = excluded.url,
            state = excluded.state, private = excluded.private, updated_at = excluded.updated_at
@@ -331,9 +360,10 @@ export class Store {
          RETURNING id`,
       )
       .get(
+        thread.source,
         key,
-        thread.repo,
-        thread.number,
+        repo,
+        number,
         thread.kind,
         thread.title,
         thread.url,
@@ -344,8 +374,8 @@ export class Store {
     if (row) return Number(row["id"]);
     // Older news than what is known: the row stays as it is.
     const known = this.#db
-      .prepare("SELECT id FROM threads WHERE source = 'github' AND key = ?")
-      .get(key);
+      .prepare("SELECT id FROM threads WHERE source = ? AND key = ?")
+      .get(thread.source, key);
     return Number(known!["id"]);
   }
 
@@ -362,8 +392,8 @@ export class Store {
     this.#db
       .prepare(
         `INSERT INTO messages
-           (thread_id, external_id, author, author_kind, body, url, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (thread_id, external_id, author, author_kind, body, images, url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         threadId,
@@ -371,6 +401,7 @@ export class Store {
         message.author,
         message.authorKind,
         message.body,
+        JSON.stringify(message.images ?? []),
         message.url,
         message.createdAt,
         message.updatedAt,
@@ -436,15 +467,31 @@ export class Store {
       const now = this.#now();
       this.#db
         .prepare(
-          `INSERT INTO outbox (id, channel_id, sender_kind, sender, body, state, created_at)
-           VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
+          `INSERT INTO outbox (id, channel_id, sender_kind, sender, body, state, created_at, reply_to)
+           VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
         )
-        .run(id, channelId, sender.kind, sender.name, body, now);
+        .run(id, channelId, sender.kind, sender.name, body, now, this.#commitToAnswer(channelId));
       if (sender.kind === "agent") return "saved";
       const message = { authorKind: sender.kind, body };
       if (this.#moveTurn(channelId, message, wholeSecond(now), true)) this.doorbell.ring(channelId);
       return "saved";
     });
+  }
+
+  /**
+   * The commit that an answer goes under: the newest one of this person's that the agent has been
+   * shown, so that it doesn't seem to answer words that it hasn't seen. Null on GitHub.
+   */
+  #commitToAnswer(channelId: string): string | null {
+    const target = this.target(channelId);
+    if (target?.source !== "devnull") return null;
+    const row = this.#db
+      .prepare(
+        `SELECT external_id FROM messages WHERE thread_id = ? AND author_kind = 'me'
+         ORDER BY agent_saw DESC, created_at DESC, id DESC LIMIT 1`,
+      )
+      .get(target.threadId);
+    return row ? String(row["external_id"]) : target.root;
   }
 
   /** Claims a waiting message for one attempt. False when it isn't waiting any more. */
@@ -519,7 +566,7 @@ export class Store {
     this.doorbell.tidy();
     this.#db
       .prepare("UPDATE outbox SET state = 'unsure', error = ? WHERE state = 'sending'")
-      .run("The hub restarted before GitHub answered.");
+      .run("The hub restarted before it had an answer.");
     this.#db
       .prepare("DELETE FROM outbox WHERE state = 'sent' AND created_at < ?")
       .run(this.#now() - SENT_KEPT_MS);
@@ -637,12 +684,12 @@ export class Store {
     });
   }
 
-  findChannel(repo: string, number: number): string | null {
+  findChannel(ref: ThreadRef): string | null {
     const row = this.#db
       .prepare(
-        "SELECT c.id FROM channels c JOIN threads t ON t.id = c.thread_id WHERE t.source = 'github' AND t.key = ?",
+        "SELECT c.id FROM channels c JOIN threads t ON t.id = c.thread_id WHERE t.source = ? AND t.key = ?",
       )
-      .get(`${repo.toLowerCase()}#${number}`);
+      .get(ref.source, threadKey(ref));
     return row ? String(row["id"]) : null;
   }
 
@@ -685,7 +732,8 @@ export class Store {
       .prepare(
         `SELECT kind FROM (
              SELECT author_kind AS kind, created_at FROM messages
-               WHERE thread_id = ? AND deleted = 0 AND body <> '' AND author_kind <> 'other'
+               WHERE thread_id = ? AND deleted = 0 AND author_kind <> 'other'
+                 AND (body <> '' OR images <> '[]')
              UNION ALL
              SELECT sender_kind, created_at FROM outbox WHERE channel_id = ? AND state <> 'sent'
            ) ORDER BY created_at DESC LIMIT 1`,
@@ -702,10 +750,12 @@ export class Store {
     return pass === null ? null : new Secret(pass);
   }
 
-  /** Channels whose agent can't answer through the hub yet. */
+  /** Channels on GitHub whose agent can't answer through the hub yet. */
   withoutPass(): ChannelTarget[] {
     return this.#db
-      .prepare(`${SELECT_TARGET} WHERE c.agent_id IS NOT NULL AND c.pass IS NULL`)
+      .prepare(
+        `${SELECT_TARGET} WHERE c.agent_id IS NOT NULL AND c.pass IS NULL AND t.source = 'github'`,
+      )
       .all()
       .map(toTarget);
   }
@@ -810,7 +860,7 @@ export class Store {
   #channelsOf(agentId: number, channelId?: string): Row[] {
     return this.#db
       .prepare(
-        `SELECT c.id, c.status, c.pass, t.id AS thread_id, t.repo, t.number, t.url
+        `SELECT c.id, c.status, c.pass, t.id AS thread_id, t.source, t.url
          FROM channels c JOIN threads t ON t.id = c.thread_id
          WHERE c.agent_id = ? AND (? IS NULL OR c.id = ?) ORDER BY c.turn_at DESC, c.id`,
       )
@@ -840,15 +890,20 @@ export class Store {
   }
 
   /** One of the channels that this person gave to a paired agent, or null. */
-  channelOfAgent(name: string, channelId: string): { url: string; canAnswer: boolean } | null {
+  channelOfAgent(
+    name: string,
+    channelId: string,
+  ): { url: string; source: Source; canAnswer: boolean } | null {
     const row = this.#db
       .prepare(
-        `SELECT t.url, c.pass FROM channels c JOIN threads t ON t.id = c.thread_id
+        `SELECT t.url, t.source, c.pass FROM channels c JOIN threads t ON t.id = c.thread_id
          JOIN agents a ON a.id = c.agent_id
          WHERE c.id = ? AND a.name = ? AND a.place IS NOT NULL`,
       )
       .get(channelId, name);
-    return row ? { url: String(row["url"]), canAnswer: row["pass"] !== null } : null;
+    return row
+      ? { url: String(row["url"]), source: toSource(row["source"]), canAnswer: canAnswer(row) }
+      : null;
   }
 
   #markSeen(channelId: string): void {
@@ -874,10 +929,11 @@ export class Store {
     const id = String(channel["id"]);
     const rows = this.#db
       .prepare(
-        `SELECT id, author, author_kind AS kind, body, created_at, edited_by, editor_known, agent_saw,
+        `SELECT id, author, author_kind AS kind, body, images, created_at, edited_by, editor_known, agent_saw,
            updated_at,
            CASE edited WHEN 1 THEN updated_at ELSE created_at END AS changed_at
-         FROM messages WHERE thread_id = ? AND deleted = 0 AND body <> '' ORDER BY created_at, id`,
+         FROM messages WHERE thread_id = ? AND deleted = 0
+           AND (body <> '' OR images <> '[]') ORDER BY created_at, id`,
       )
       .all(Number(channel["thread_id"]));
     // The agent is called before GitHub has the comment, so what is still on its way counts too.
@@ -905,7 +961,9 @@ export class Store {
       return {
         author: String(row["author"]),
         fromMe,
-        body: String(row["body"]),
+        body: [String(row["body"]), ...toImages(row["images"]).map((url) => `Picture: ${url}`)]
+          .join("\n")
+          .trim(),
         at: Number(row["created_at"]),
         isNew: fromMe && (isUnheard(row) || unanswered),
       };
@@ -919,11 +977,10 @@ export class Store {
     return {
       channel: {
         id,
-        repo: String(channel["repo"]),
-        number: Number(channel["number"]),
+        source: toSource(channel["source"]),
         url: String(channel["url"]),
         done: channel["status"] === "done",
-        canAnswer: channel["pass"] !== null,
+        canAnswer: canAnswer(channel),
         lines: lines.slice(start),
         earlier: start,
         hidden: rows.length - trusted.length,
@@ -938,13 +995,18 @@ export class Store {
     };
   }
 
-  /** Removes the channel and the hub's copy of its messages. GitHub keeps the conversation. */
+  /** Removes the channel and the hub's copy of its messages. The conversation stays where it is. */
   removeChannel(id: string): void {
     transaction(this.#db, () => {
       const target = this.target(id);
       if (!target) return;
       this.#db.prepare("DELETE FROM channels WHERE id = ?").run(id);
       this.#db.prepare("DELETE FROM messages WHERE thread_id = ?").run(target.threadId);
+      if (target.source === "devnull") {
+        // Nothing keeps it up to date without a channel.
+        this.#db.prepare("DELETE FROM threads WHERE id = ?").run(target.threadId);
+        return;
+      }
       this.#db.prepare("UPDATE threads SET synced_at = NULL WHERE id = ?").run(target.threadId);
     });
   }
@@ -1077,12 +1139,27 @@ function foreignEditor(message: IncomingMessage, occasion: Occasion): string | n
   return own ? null : login;
 }
 
+const toSource = (value: unknown): Source => oneOf(value, ["github", "devnull"]);
+
+/** claw needs a pass for each issue. The bridge has one token for everything. */
+const canAnswer = (row: Row) => row["source"] === "devnull" || row["pass"] !== null;
+
+function toImages(value: unknown): string[] {
+  const images: unknown = typeof value === "string" ? JSON.parse(value) : [];
+  return Array.isArray(images) ? images.filter((url) => typeof url === "string") : [];
+}
+
+function toRef(row: Row): ThreadRef {
+  return toSource(row["source"]) === "devnull"
+    ? { source: "devnull", root: String(row["key"]) }
+    : { source: "github", repo: String(row["repo"]), number: Number(row["number"]) };
+}
+
 function toTarget(row: Row): ChannelTarget {
   return {
+    ...toRef(row),
     id: String(row["id"]),
     threadId: Number(row["thread_id"]),
-    repo: String(row["repo"]),
-    number: Number(row["number"]),
     syncedAt: time(row["synced_at"]),
     readUpTo: Number(row["read_upto"]),
   };
@@ -1090,10 +1167,7 @@ function toTarget(row: Row): ChannelTarget {
 
 function toThreadView(row: Row): ThreadView {
   return {
-    source: "github",
-    repo: String(row["repo"]),
-    number: Number(row["number"]),
-    kind: row["kind"] === "pull" ? "pull" : "issue",
+    ...toRef(row),
     title: String(row["title"]),
     url: String(row["url"]),
     state: oneOf(row["state"], ["open", "closed", "merged"]),
@@ -1107,6 +1181,7 @@ function toMessageView(row: Row): MessageView {
     author: String(row["author"]),
     authorKind: oneOf(row["author_kind"], ["me", "agent", "other"]),
     body: String(row["body"]),
+    images: toImages(row["images"]),
     url: String(row["url"]),
     createdAt: Number(row["created_at"]),
     edited: Number(row["edited"]) === 1,
@@ -1133,5 +1208,6 @@ function toOutboxRow(row: Row): OutboxRow {
     error: text(row["error"]),
     createdAt: Number(row["created_at"]),
     attemptedAt: time(row["attempted_at"]),
+    replyTo: text(row["reply_to"]),
   };
 }

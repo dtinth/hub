@@ -49,7 +49,7 @@ const NO_MOD_GLOBALS = ["fetch", "setTimeout", "setInterval", "process", "consol
 const NO_REVEAL = {
   property: "reveal",
   message:
-    "Pass the Secret on instead. Only claw.ts, github.ts, keys.ts, session.ts, signature.ts and sockudo.ts may open one.",
+    "Pass the Secret on instead. Only claw.ts, devnull.ts, github.ts, keys.ts, session.ts, signature.ts and sockudo.ts may open one.",
 };
 
 const PROGRAM = {
@@ -188,7 +188,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["src/server/{claw,github,keys,session,signature,sockudo}.ts", "test/**"],
+        files: ["src/server/{claw,devnull,github,keys,session,signature,sockudo}.ts", "test/**"],
         rules: { "no-restricted-properties": "off" },
       },
       {

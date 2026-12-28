@@ -1,16 +1,17 @@
 import type { KeyboardEvent } from "react";
-import type { ThreadView } from "../../shared/types.ts";
 import { useAutoGrow, useDraft } from "../hooks/useDraft.ts";
 import { send } from "../hub.ts";
 import { LockIcon } from "./icons.tsx";
 
 export function Composer(props: {
   channelId: string;
-  thread: ThreadView;
+  /** Where it posts, such as `dtinth/claw#12`. */
+  label: string;
+  isPrivate: boolean;
   quickReplies: string[];
   onSent: () => void;
 }) {
-  const { channelId, thread, quickReplies, onSent } = props;
+  const { channelId, label, isPrivate, quickReplies, onSent } = props;
   const [text, setText] = useDraft(channelId);
   const box = useAutoGrow(text);
 
@@ -61,14 +62,12 @@ export function Composer(props: {
       />
       <div className="composer-foot">
         <span className="where">
-          {thread.private ? (
+          {isPrivate ? (
             <>
-              <LockIcon /> Posts to the private {thread.repo}#{thread.number}
+              <LockIcon /> Posts to the private {label}
             </>
           ) : (
-            <>
-              Posts publicly on {thread.repo}#{thread.number}
-            </>
+            <>Posts publicly on {label}</>
           )}
         </span>
         <button type="submit" className="button primary" disabled={text.trim() === ""}>

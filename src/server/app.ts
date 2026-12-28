@@ -17,12 +17,14 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { isAgentName } from "../shared/agents.ts";
-import { MAX_COMMENT_LENGTH, parseThreadRef, shorten } from "../shared/text.ts";
+import { MAX_COMMENT_LENGTH, shorten } from "../shared/text.ts";
+import { parseThreadRef, threadLabel } from "../shared/threads.ts";
 import type { BoxAnswer } from "../shared/calls.ts";
 import { HOLD_MS, type PairingOffer, readCode, type SessionAnswer } from "../shared/sessions.ts";
 import type { ErrorView, KeyView, MeView, NewKeyView, PairingView } from "../shared/types.ts";
 import type { Config } from "./config.ts";
 import { type Courier, describe } from "./courier.ts";
+import { BridgeError, BridgeUnclearError, type DevNull, readCommitEvent } from "./devnull.ts";
 import { type GitHubApi, GitHubError, GitHubUnclearError, readEvent } from "./github.ts";
 import { bearer, hashKey, showOnce } from "./keys.ts";
 import type { Line } from "./line.ts";
@@ -48,6 +50,8 @@ export interface AppDeps {
   github: GitHubApi;
   signal: Signal;
   courier: Courier;
+  /** Null when the hub isn't connected to dev-null.sh. */
+  devNull?: DevNull | null;
   /** Serves the built page. Left out in tests. */
   page?: MiddlewareHandler;
   /** The program for the boxes, as one file. Left out in tests. */
@@ -128,8 +132,18 @@ export function createApp(deps: AppDeps): Hono<Env> {
             : new Problem(422, `GitHub says: ${error.message}`);
       return c.json(problemView(problem), problem.status);
     }
+    if (error instanceof BridgeError) {
+      const problem =
+        error.status === 401
+          ? new Problem(422, "The dev-null.sh bridge no longer takes the hub's token.")
+          : error.status === 404
+            ? new Problem(404, "dev-null.sh has no such commit, or it isn't public yet.")
+            : new Problem(422, `The dev-null.sh bridge says: ${error.message}`);
+      return c.json(problemView(problem), problem.status);
+    }
     // Never 502 or 504, because Cloudflare replaces those with a page of its own.
-    if (error instanceof GitHubUnclearError) return c.json({ error: error.message }, 500);
+    if (error instanceof GitHubUnclearError || error instanceof BridgeUnclearError)
+      return c.json({ error: error.message }, 500);
     log(`${c.req.method} ${c.req.path} failed: ${describe(error)}`);
     return c.json({ error: "Something went wrong in the hub." }, 500);
   });
@@ -161,6 +175,27 @@ export function createApp(deps: AppDeps): Hono<Env> {
       store.receiveThread(news.thread);
     }
     if (change !== "duplicate" && change !== "stale") signal.changed();
+    return c.json({ change });
+  });
+
+  app.post("/events/dev-null", bodyLimit({ maxSize: MAX_API_BYTES }), async (c) => {
+    // 404 is what the bridge tries again, so nothing is lost while the settings aren't complete.
+    if (!config.devNull) return c.json({ error: "This hub isn't connected to dev-null.sh." }, 404);
+    const body = Buffer.from(await c.req.arrayBuffer());
+    const signature = c.req.header("x-hub-signature-256");
+    if (!verifySignature(config.devNull.eventSecret, body, signature)) {
+      return c.json({ error: "The signature doesn't match DEVNULL_BRIDGE_SECRET." }, 401);
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body.toString("utf8"));
+    } catch {
+      return c.json({ error: "The body isn't JSON." }, 400);
+    }
+    const news = readCommitEvent(config, payload);
+    if (!news) return c.json({ change: "ignored" });
+    const { change } = store.receiveCommit(news.path, news.message, "created");
+    if (change === "new" || change === "own") signal.changed();
     return c.json({ change });
   });
 
@@ -406,6 +441,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json({
       login: session.login,
       sockudo: sockudoFor(PAGE_CHANNEL),
+      devNull: config.devNull !== null,
     } satisfies MeView);
   });
 
@@ -435,14 +471,23 @@ export function createApp(deps: AppDeps): Hono<Env> {
   api.post("/channels", async (c) => {
     const body = await read(c);
     const ref = parseThreadRef(typeof body["link"] === "string" ? body["link"] : "");
-    if (!ref) throw new Problem(400, "Paste a link to a GitHub issue or pull request.");
-    const existing = store.findChannel(ref.repo, ref.number);
+    if (!ref) {
+      const other = deps.devNull ? ", or to a commit on dev-null.sh" : "";
+      throw new Problem(400, `Paste a link to a GitHub issue or pull request${other}.`);
+    }
+    const existing = store.findChannel(ref);
     if (existing) return c.json({ id: existing, created: false });
 
     // Reading all of it first means that a wrong link leaves no empty channel behind.
     const { token } = c.get("session");
-    const { thread } = await github.fetchThread(token, ref.repo, ref.number, Date.now());
-    const name = nameFrom(body["name"], thread.title || `${thread.repo}#${thread.number}`);
+    if (ref.source === "devnull" && !deps.devNull) {
+      throw new Problem(400, "This hub isn't connected to dev-null.sh.");
+    }
+    const { thread } =
+      ref.source === "devnull"
+        ? await deps.devNull!.fetchThread(ref.root)
+        : await github.fetchThread(token, ref.repo, ref.number, Date.now());
+    const name = nameFrom(body["name"], thread.title || threadLabel(thread));
     const channel = store.createChannel(thread, name);
     try {
       await courier.sync(channel.id, token, true);
@@ -509,6 +554,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     }
     if (body.length > MAX_COMMENT_LENGTH) {
       throw new Problem(400, "GitHub takes 65,536 characters at most.");
+    }
+    if (store.target(channel)?.source === "devnull") {
+      throw new Problem(400, "The hub can't write as you on dev-null.sh. Answer on the site.");
     }
     if (store.enqueue(channel, id, body.trimEnd()) === "conflict") {
       throw new Problem(409, "That ID belongs to another message.");

@@ -1,6 +1,7 @@
 import { useStore } from "@nanostores/react";
 import { Fragment, useRef, useState } from "react";
 import { parseQuickReplies } from "../../shared/text.ts";
+import { SITE_NAMES, threadLabel } from "../../shared/threads.ts";
 import type { ChannelView } from "../../shared/types.ts";
 import {
   $channel,
@@ -9,7 +10,7 @@ import {
   $state,
   $unsaved,
   changeChannel,
-  refreshFromGitHub,
+  refreshFromSite,
   removeChannel,
 } from "../hub.ts";
 import { useFollowEnd } from "../hooks/useFollowEnd.ts";
@@ -17,6 +18,7 @@ import { useMarkRead } from "../hooks/useMarkRead.ts";
 import { agentStatus } from "../agent.ts";
 import { silence } from "../time.ts";
 import { AgentDialog } from "./AgentDialog.tsx";
+import { AnswerOnSite } from "./AnswerOnSite.tsx";
 import { Composer } from "./Composer.tsx";
 import { BackIcon, DoneIcon, DownIcon, LockIcon, MoreIcon, OutIcon } from "./icons.tsx";
 import { Message, Pending } from "./Message.tsx";
@@ -44,6 +46,7 @@ export function ChannelPane({ id }: { id: string }) {
 function Conversation({ view }: { view: ChannelView }) {
   const { channel, messages, outbox } = view;
   const { thread } = channel;
+  const onGitHub = thread.source === "github";
   const unsaved = useStore($unsaved).filter(
     // The hub may list a message that this device hasn't let go of yet.
     (message) => message.channelId === channel.id && !outbox.some(({ id }) => id === message.id),
@@ -61,7 +64,7 @@ function Conversation({ view }: { view: ChannelView }) {
 
   const latest = messages.at(-1);
   const quickReplies =
-    latest?.authorKind === "agent" && outbox.length + unsaved.length === 0
+    onGitHub && latest?.authorKind === "agent" && outbox.length + unsaved.length === 0
       ? parseQuickReplies(latest.body)
       : [];
 
@@ -72,7 +75,7 @@ function Conversation({ view }: { view: ChannelView }) {
         <div className="messages-inner">
           {view.olderCount > 0 && (
             <a className="older" href={thread.url} target="_blank" rel="noopener noreferrer">
-              {view.olderCount} older messages are on GitHub
+              {view.olderCount} older messages are on {SITE_NAMES[thread.source]}
             </a>
           )}
           {messages.map((message) => (
@@ -82,11 +85,11 @@ function Conversation({ view }: { view: ChannelView }) {
                   New
                 </div>
               )}
-              <Message message={message} repo={thread.repo} />
+              <Message message={message} thread={thread} />
             </Fragment>
           ))}
           {[...outbox, ...unsaved].map((message) => (
-            <Pending key={message.id} message={message} repo={thread.repo} />
+            <Pending key={message.id} message={message} thread={thread} />
           ))}
         </div>
       </div>
@@ -95,18 +98,23 @@ function Conversation({ view }: { view: ChannelView }) {
           <DownIcon /> Latest
         </button>
       )}
-      {gitHubSignedOut && (
+      {onGitHub && gitHubSignedOut && (
         <p className="banner" role="alert">
           GitHub no longer takes your sign-in, so nothing can be sent.{" "}
           <a href={`/auth/login?next=/c/${channel.id}`}>Sign in again</a>
         </p>
       )}
-      <Composer
-        channelId={channel.id}
-        thread={thread}
-        quickReplies={quickReplies}
-        onSent={stayAtEnd}
-      />
+      {onGitHub ? (
+        <Composer
+          channelId={channel.id}
+          label={threadLabel(thread)}
+          isPrivate={thread.private}
+          quickReplies={quickReplies}
+          onSent={stayAtEnd}
+        />
+      ) : (
+        <AnswerOnSite url={latest?.url || thread.url} />
+      )}
     </div>
   );
 }
@@ -146,7 +154,7 @@ function ChannelTop({ view }: { view: ChannelView }) {
           </span>
           <a href={thread.url} target="_blank" rel="noopener noreferrer">
             {thread.private && <LockIcon />}
-            {thread.repo}#{thread.number}
+            {threadLabel(thread)}
             {thread.state !== "open" && ` (${thread.state})`}
             <OutIcon />
           </a>
@@ -247,12 +255,12 @@ function Settings(props: { dialog: React.RefObject<HTMLDialogElement | null>; vi
             disabled={busy}
             onClick={() =>
               run(async () => {
-                await refreshFromGitHub(true);
+                await refreshFromSite(true);
                 close();
               })
             }
           >
-            Read it all from GitHub again
+            Read it all from {SITE_NAMES[channel.thread.source]} again
           </button>
           <button
             type="button"
@@ -263,7 +271,9 @@ function Settings(props: { dialog: React.RefObject<HTMLDialogElement | null>; vi
             {removing ? "Yes, remove it" : "Remove channel"}
           </button>
         </div>
-        {removing && <p className="hint">The conversation stays on GitHub.</p>}
+        {removing && (
+          <p className="hint">The conversation stays on {SITE_NAMES[channel.thread.source]}.</p>
+        )}
       </form>
     </dialog>
   );

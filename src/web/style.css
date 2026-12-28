@@ -725,6 +725,12 @@ section.group > h2,
   margin: 0 auto;
   padding: 10px 20px calc(10px + env(safe-area-inset-bottom));
 }
+.composer.on-site {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
 .composer textarea {
   display: block;
   max-height: min(40vh, 320px);
@@ -888,6 +894,18 @@ section.group > h2,
   padding-left: 12px;
   border-left: 3px solid var(--line);
   color: var(--fg-dim);
+}
+.pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.pictures img {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  border-radius: 6px;
 }
 .markdown img,
 .markdown video {

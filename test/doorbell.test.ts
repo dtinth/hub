@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "vite-plus/test";
 import type { FakeIssue } from "../dev/fakeGitHub.ts";
-import { isAgentName, isBoxName, isSessionId, suggestAgentName } from "../src/shared/agents.ts";
+import { isAgentName, isBoxName, isSessionId } from "../src/shared/agents.ts";
+import { suggestAgentName } from "../src/shared/threads.ts";
 import type { KeyView } from "../src/shared/types.ts";
 import { CLOUD_SESSION, World } from "./world.ts";
 
@@ -246,10 +247,14 @@ describe("pairing", () => {
   });
 
   test("the name that the page suggests is always one that it takes", () => {
-    expect(suggestAgentName("dtinth/transit.source.in.th", 31)).toBe("transit-source-in-th-31");
+    const suggest = (repo: string, number: number) =>
+      suggestAgentName({ source: "github", repo, number });
+    expect(suggest("dtinth/transit.source.in.th", 31)).toBe("transit-source-in-th-31");
     for (const repo of ["a/.github", "a/-", "a/" + "x".repeat(100), "a/ünï", "a/B_c"]) {
-      expect(isAgentName(suggestAgentName(repo, 123456))).toBe(true);
+      expect(isAgentName(suggest(repo, 123456))).toBe(true);
     }
+    const root = "019b0000-0000-7000-8000-0000000abcde";
+    expect(suggestAgentName({ source: "devnull", root })).toBe("devnull-00abcde");
     expect(isBoxName("home-lab.local")).toBe(true);
     expect(isSessionId("cloud", OTHER_SESSION)).toBe(true);
   });

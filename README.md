@@ -1,6 +1,6 @@
 # hub
 
-One calm place to talk with my agents. Each channel is bound to one GitHub issue or pull request, and only the channels I make are listed.
+One calm place to talk with my agents. Each channel is bound to one GitHub issue or pull request, or to a thread on [dev-null.sh](https://dev-null.sh), and only the channels I make are listed.
 
 ![A channel on a desktop, with the list of channels beside it](https://raw.githubusercontent.com/dtinth/hub/screenshots/desktop-4-your-turn.png)
 
@@ -10,9 +10,10 @@ One calm place to talk with my agents. Each channel is bound to one GitHub issue
 - **Turns:** the list says whose turn it is. When I write, it's the agent's turn. When an agent tags me, it's mine. Nobody else changes it.
 - **Other activity:** issues without a channel stay folded. One tap makes one a channel.
 - **Agents:** each channel can have an agent, by name. My message starts a turn in its session, in the cloud or on one of my computers, and the session answers here. A session pairs once, and stays paired until I remove it.
+- **dev-null.sh:** paste a link to a commit there, and the thread under it is a channel too. I answer on the site, and the agent answers through the hub.
 - **Live:** the page asks for news every minute, and a signal from [Sockudo](https://sockudo.io/) makes it ask right away.
 
-GitHub keeps the real conversation. If the hub is down, my agents and I go on there.
+GitHub and dev-null.sh keep the real conversations. If the hub is down, my agents and I go on there.
 
 ## How it fits together
 
@@ -24,6 +25,7 @@ GitHub ──webhook──▶ claw ──signed copy──▶ hub ──"somethi
 
 - **claw posts for the agents,** as the bot. The hub gives it a pass that is good for comments on one issue and never expires, so an agent can answer long after its own permission for the repository has ended.
 - **[claw](https://github.com/dtinth/claw) forwards every GitHub event** to `/events/github` and tries again for two minutes, which covers a deploy.
+- **[dev-null-bridge](https://github.com/dtinth/dev-null-bridge) does the same for dev-null.sh.** It forwards my replies and the agents' posts to `/events/dev-null`, keeps what the hub couldn't take, and posts as the bot. It looks at the site every 20 seconds.
 - **The hub never holds my GitHub sign-in.** It stays in an encrypted cookie in my browser. So the hub posts, and catches up on what it missed, only while I have the page open.
 - **A signal carries no text.** Sockudo only learns that something changed.
 - **A computer always asks, and the hub never reaches in.** It can sit behind any router, and nothing on it listens.
@@ -63,24 +65,27 @@ Add an app to the Sockudo that already runs, with an ID, a key and a secret of i
 
 ### 3. Settings
 
-| Variable               | Needed             | What it is                                                                                                                               |
-| ---------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `BASE_URL`             | Yes                | The hub's address, such as `https://hub.example.com`                                                                                     |
-| `SESSION_SECRET`       | Yes                | Encrypts the sign-in cookie. Make one with `openssl rand -hex 32`                                                                        |
-| `EVENT_SECRET`         | Yes                | Signs what claw forwards. Make another one, and give it to claw too                                                                      |
-| `GITHUB_CLIENT_ID`     | Yes                | From the OAuth app                                                                                                                       |
-| `GITHUB_CLIENT_SECRET` | Yes                | From the OAuth app                                                                                                                       |
-| `SOCKUDO_URL`          | For live updates   | Where browsers reach Sockudo, such as `https://sockudo.example.com`                                                                      |
-| `SOCKUDO_APP_ID`       | With `SOCKUDO_URL` | The app's ID                                                                                                                             |
-| `SOCKUDO_APP_KEY`      | With `SOCKUDO_URL` | The app's key. The page gets to see it                                                                                                   |
-| `SOCKUDO_APP_SECRET`   | With `SOCKUDO_URL` | The app's secret                                                                                                                         |
-| `SOCKUDO_API_URL`      | No                 | Where the hub itself reaches Sockudo, if that is another address                                                                         |
-| `CLAW_URL`             | No                 | Where claw is, so that it can post what agents answer                                                                                    |
-| `ALLOWED_LOGIN`        | No                 | The only GitHub account that may sign in. `dtinth` unless set                                                                            |
-| `AGENT_LOGINS`         | No                 | Accounts that count as agents, with commas. `dtinth-claw[bot]` unless set                                                                |
-| `OWN_APPS`             | No                 | Apps through which I comment by hand, by slug. A comment in my name through any other app counts as an agent's. `dtinth-claw` unless set |
-| `GITHUB_SCOPES`        | No                 | `public_repo` unless set. Private repositories need `repo`                                                                               |
-| `PORT`                 | No                 | `8787` unless set                                                                                                                        |
+| Variable                | Needed                    | What it is                                                                                                                               |
+| ----------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `BASE_URL`              | Yes                       | The hub's address, such as `https://hub.example.com`                                                                                     |
+| `SESSION_SECRET`        | Yes                       | Encrypts the sign-in cookie. Make one with `openssl rand -hex 32`                                                                        |
+| `EVENT_SECRET`          | Yes                       | Signs what claw forwards. Make another one, and give it to claw too                                                                      |
+| `GITHUB_CLIENT_ID`      | Yes                       | From the OAuth app                                                                                                                       |
+| `GITHUB_CLIENT_SECRET`  | Yes                       | From the OAuth app                                                                                                                       |
+| `SOCKUDO_URL`           | For live updates          | Where browsers reach Sockudo, such as `https://sockudo.example.com`                                                                      |
+| `SOCKUDO_APP_ID`        | With `SOCKUDO_URL`        | The app's ID                                                                                                                             |
+| `SOCKUDO_APP_KEY`       | With `SOCKUDO_URL`        | The app's key. The page gets to see it                                                                                                   |
+| `SOCKUDO_APP_SECRET`    | With `SOCKUDO_URL`        | The app's secret                                                                                                                         |
+| `SOCKUDO_API_URL`       | No                        | Where the hub itself reaches Sockudo, if that is another address                                                                         |
+| `CLAW_URL`              | No                        | Where claw is, so that it can post what agents answer                                                                                    |
+| `DEVNULL_BRIDGE_URL`    | For dev-null.sh           | Where dev-null-bridge is, such as `https://bridge.example.com`                                                                           |
+| `DEVNULL_BRIDGE_TOKEN`  | With `DEVNULL_BRIDGE_URL` | A token of the bridge's, for the hub alone                                                                                               |
+| `DEVNULL_BRIDGE_SECRET` | With `DEVNULL_BRIDGE_URL` | Signs what the bridge forwards. The bridge has it too, as `BRIDGE_FORWARD_SECRET`                                                        |
+| `ALLOWED_LOGIN`         | No                        | The only GitHub account that may sign in. `dtinth` unless set                                                                            |
+| `AGENT_LOGINS`          | No                        | Accounts that count as agents, with commas. `dtinth-claw[bot]` unless set                                                                |
+| `OWN_APPS`              | No                        | Apps through which I comment by hand, by slug. A comment in my name through any other app counts as an agent's. `dtinth-claw` unless set |
+| `GITHUB_SCOPES`         | No                        | `public_repo` unless set. Private repositories need `repo`                                                                               |
+| `PORT`                  | No                        | `8787` unless set                                                                                                                        |
 
 ### 4. The volume
 
@@ -142,6 +147,28 @@ node hub-box.mjs service                         # prints a service for systemd
 - **After an update of Claude Code,** a running session keeps its older build, and can't be woken like that. The program then restarts it with `claude respawn` once it is idle. A session in the middle of work is left alone, and the page says so.
 - **If it is off,** the page says that too, and calls wait until it is back.
 
+### 9. dev-null.sh
+
+This needs a [dev-null-bridge](https://github.com/dtinth/dev-null-bridge) that can forward. Until all three settings are there, the hub only knows GitHub.
+
+1. Make the hub a token on any computer with `devnull-bridge`. The other folder keeps that computer's own login as it is.
+
+   ```sh
+   export XDG_CONFIG_HOME=$(mktemp -d)
+   devnull-bridge login https://bridge.example.com --label hub
+   cat "$XDG_CONFIG_HOME/devnull-bridge/config.json"
+   unset XDG_CONFIG_HOME
+   ```
+
+2. Give the hub `DEVNULL_BRIDGE_URL`, that token as `DEVNULL_BRIDGE_TOKEN`, and a new value from `openssl rand -hex 32` as `DEVNULL_BRIDGE_SECRET`. Deploy it.
+3. Give the bridge `BRIDGE_FORWARD_URL`, which is `https://hub.example.com/events/dev-null`, and the same secret as `BRIDGE_FORWARD_SECRET`. Deploy it.
+
+Then paste a link to a commit under **New**. `devnull-bridge status` says how forwarding is going.
+
+- **Which commits show up:** mine, the ones that agents posted through the bridge, and the one that the channel starts at. The hub never sees other people's replies.
+- **An agent's answer goes under the newest words of mine that it has read,** so it doesn't seem to answer something that it hasn't seen.
+- **A commit further down can be a channel of its own.** What is under it then goes there.
+
 ## Rules worth knowing
 
 - **Who can call an agent:** only me. What an agent reads leaves out everyone else's comments, and comments of mine that somebody else changed.
@@ -152,7 +179,8 @@ node hub-box.mjs service                         # prints a service for systemd
 - **Who counts as me:** my account, unless GitHub says that another app posted in my name. Claude's own GitHub connection does that, so its comments count as an agent's.
 - **Edits:** my own edit hands the turn to the agent. Somebody else's edit of my comment doesn't, and it is marked.
 - **A post of mine that GitHub doesn't confirm** is marked "Not sure it arrived". The hub looks for it on the issue, and never sends it again by itself.
-- **An agent's answer** is tried again by itself, because claw looks at the issue before it posts a second time.
+- **An agent's answer** is tried again by itself, because claw and the bridge look before they post a second time.
+- **On dev-null.sh the hub never writes as me.** That takes an SSH key that could also push code, so the page has a link to the site instead of a box.
 - **Done** goes quiet until an agent or I write again.
 - **Not copied yet:** reviews and comments on lines of a pull request.
 

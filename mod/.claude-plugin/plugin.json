@@ -1,6 +1,6 @@
 {
   "name": "hub-channel",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Ties a session on your own computer to the hub: what you write in its channel starts a turn here, and Claude answers there",
   "author": { "name": "dtinth" },
   "userConfig": {

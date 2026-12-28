@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, test } from "vite-plus/test";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { MessageView, ThreadView } from "../src/shared/types.ts";
 import { ago, silence, since } from "../src/web/time.ts";
 
 let render: (typeof import("../src/web/markdown.ts"))["renderMarkdown"];
+let renderPlain: (typeof import("../src/web/markdown.ts"))["renderPlain"];
 beforeAll(async () => {
-  ({ renderMarkdown: render } = await import("../src/web/markdown.ts"));
+  ({ renderMarkdown: render, renderPlain } = await import("../src/web/markdown.ts"));
 });
 
 describe("comment text", () => {
@@ -67,6 +70,48 @@ describe("comment text", () => {
     expect(render(hosted, "a/b", "other")).toContain("<img");
     expect(render("![x](https://evilgithub.com/1.png)", "a/b", "other")).not.toContain("<img");
   });
+});
+
+describe("plain text, as on dev-null.sh", () => {
+  test("nothing in plain text is markup, and Markdown stays as it was typed", () => {
+    const html = renderPlain("<img src=x onerror=alert(1)> **b** # 1\n1. one\n\n&amp; [a](b)");
+    expect(html).toBe(
+      "<p>&lt;img src=x onerror=alert(1)&gt; **b** # 1<br>1. one</p><p>&amp;amp; [a](b)</p>",
+    );
+  });
+
+  test("addresses, names and code are marked up, and a full stop isn't part of an address", () => {
+    const html = renderPlain("See https://x.test/a?b=1. (@dtinth-bot) me@x.test `@no https://x`");
+    expect(html).toContain(
+      '<a href="https://x.test/a?b=1" target="_blank" rel="noopener noreferrer">https://x.test/a?b=1</a>. (',
+    );
+    expect(html).toContain('href="https://dev-null.sh/@dtinth-bot"');
+    expect(html).toContain("me@x.test <code>@no https://x</code>");
+    expect(html.match(/<a /g)).toHaveLength(2);
+    expect(renderPlain('https://x.test/"onmouseover=alert(1)')).not.toMatch(/<a [^>]*onmouse/);
+  });
+
+  test("a block of code keeps its lines, and marked lines wrap under their text", () => {
+    expect(renderPlain("Run:\n```sh\na <b\n\n  c\n```\nThen look")).toBe(
+      '<p>Run:</p><pre tabindex="0"><code>a &lt;b\n\n  c</code></pre><p>Then look</p>',
+    );
+    expect(renderPlain("◆ Done\n\u3000→ tests pass")).toContain(
+      '<span class="lead">\u3000→ </span>',
+    );
+  });
+});
+
+test("pictures on dev-null.sh show, but a stranger's don't load by themselves", async () => {
+  const { Message } = await import("../src/web/components/Message.tsx");
+  const thread = { source: "devnull", root: "x", url: "https://dev-null.sh/x" } as ThreadView;
+  const show = (authorKind: MessageView["authorKind"]) => {
+    const images = ["https://img.test/1.png", "https://img.test/2.png"];
+    const message = { id: 1, authorKind, author: "a", body: "", images, createdAt: 1 };
+    return renderToStaticMarkup(<Message message={message as MessageView} thread={thread} />);
+  };
+  expect(show("me").match(/<img src="https:\/\/img\.test\/\d\.png"/g)).toHaveLength(2);
+  expect(show("other")).not.toContain("<img");
+  expect(show("other")).toContain(">Picture 2</a>");
 });
 
 test("times are short", () => {

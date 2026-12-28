@@ -1,6 +1,7 @@
 /** What the server and the page say to each other. Times are epoch milliseconds. */
 
 import type { OutboxState } from "./outbox.ts";
+import type { ThreadRef } from "./threads.ts";
 import type { WakeState } from "./wake.ts";
 
 /** Whose move it is. `null` means that nobody the hub listens to has written yet. */
@@ -9,16 +10,13 @@ export type Turn = "agent" | "me" | null;
 /** `me` is the one person who owns this hub, `agent` an account in AGENT_LOGINS, `other` anyone else. */
 export type AuthorKind = "me" | "agent" | "other";
 
-export interface ThreadView {
-  source: "github";
-  repo: string;
-  number: number;
-  kind: "issue" | "pull";
+export type ThreadView = ThreadRef & {
   title: string;
   url: string;
+  /** Always `open` and public on dev-null.sh. */
   state: "open" | "closed" | "merged";
   private: boolean;
-}
+};
 
 export interface ChannelSummary {
   id: string;
@@ -30,7 +28,7 @@ export interface ChannelSummary {
   lastActivityAt: number | null;
   lastAuthor: string | null;
   lastExcerpt: string | null;
-  /** Messages that GitHub has not confirmed. */
+  /** Messages that GitHub or dev-null.sh has not confirmed. */
   unsent: number;
   /** The name of the agent that this channel wakes. */
   agent: string | null;
@@ -91,11 +89,11 @@ export interface BoxView {
 }
 
 /** An issue or pull request that has activity but no channel. */
-export interface OtherThread extends ThreadView {
+export type OtherThread = ThreadView & {
   lastActivityAt: number;
   lastAuthor: string | null;
   lastExcerpt: string | null;
-}
+};
 
 /** The only answer that ever holds a key. */
 export interface NewKeyView {
@@ -115,6 +113,8 @@ export interface MessageView {
   author: string;
   authorKind: AuthorKind;
   body: string;
+  /** Addresses of pictures that aren't part of the text. dev-null.sh keeps them apart. */
+  images: string[];
   url: string;
   createdAt: number;
   edited: boolean;
@@ -147,6 +147,8 @@ export interface MeView {
   login: string;
   /** Null when no Sockudo is set up. The page then relies on its check every minute. */
   sockudo: { key: string; url: string; channel: string } | null;
+  /** Whether a dev-null.sh thread can become a channel. */
+  devNull: boolean;
 }
 
 /** The JSON body of every error answer. */

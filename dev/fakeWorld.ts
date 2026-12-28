@@ -13,6 +13,7 @@ import { serve, type ServerType } from "@hono/node-server";
 import { Secret } from "../src/server/secret.ts";
 import { sealSession } from "../src/server/session.ts";
 import { type FakeEvent, FakeGitHub, type FakeIssue, signEvent } from "./fakeGitHub.ts";
+import { FakeBridge, type FakeCommit, type ForwardedCommit } from "./fakeBridge.ts";
 import { FakeClaw } from "./fakeClaw.ts";
 import { FakeSockudo } from "./fakeSockudo.ts";
 
@@ -28,12 +29,15 @@ const listen = (fetch: (request: Request) => Response | Promise<Response>, port:
   });
 
 const EVENT_SECRET = "event-secret-".padEnd(32, "e");
+const BRIDGE_SECRET = "bridge-secret-".padEnd(32, "b");
+const BRIDGE_TOKEN = "dnb_stand-in-token";
 const SESSION_SECRET = "session-secret-".padEnd(32, "s");
 
 export class FakeWorld {
   readonly github = new FakeGitHub();
   readonly sockudo = new FakeSockudo();
   readonly claw = new FakeClaw(this.github, { secret: EVENT_SECRET });
+  readonly bridge = new FakeBridge({ token: BRIDGE_TOKEN, secret: BRIDGE_SECRET });
   readonly #folder = mkdtempSync(join(tmpdir(), "hub-"));
   url = "";
   /** Everything the hub has printed. */
@@ -49,7 +53,8 @@ export class FakeWorld {
     await this.sockudo.listen();
     const gitHub = await listen(this.github.app.fetch, 0);
     const claw = await listen(this.claw.app.fetch, 0);
-    this.#servers.push(gitHub.server, claw.server);
+    const bridge = await listen(this.bridge.app.fetch, 0);
+    this.#servers.push(gitHub.server, claw.server, bridge.server);
     // The hub's own address has to be known before it starts, so find a free one first.
     const probe = await listen(() => new Response(""), port);
     await new Promise((resolve) => probe.server.close(resolve));
@@ -62,6 +67,9 @@ export class FakeWorld {
       SESSION_SECRET,
       EVENT_SECRET,
       CLAW_URL: `http://localhost:${claw.port}`,
+      DEVNULL_BRIDGE_URL: `http://localhost:${bridge.port}`,
+      DEVNULL_BRIDGE_TOKEN: BRIDGE_TOKEN,
+      DEVNULL_BRIDGE_SECRET: BRIDGE_SECRET,
       GITHUB_CLIENT_ID: "client",
       GITHUB_CLIENT_SECRET: "github-client-secret",
       GITHUB_API_URL: gitHubUrl,
@@ -72,6 +80,7 @@ export class FakeWorld {
       SOCKUDO_APP_SECRET: this.sockudo.secret,
     };
     this.github.onEvent = (event) => void this.#forward(event);
+    this.bridge.onEvent = (event) => void this.#forwardCommit(event);
     await this.startHub();
     return this;
   }
@@ -125,6 +134,8 @@ export class FakeWorld {
       "GitHub token": this.github.token,
       SESSION_SECRET,
       EVENT_SECRET,
+      BRIDGE_SECRET,
+      BRIDGE_TOKEN,
       GITHUB_CLIENT_SECRET: "github-client-secret",
       SOCKUDO_APP_SECRET: this.sockudo.secret,
       ...Object.fromEntries(this.keys.map((key, index) => [`key ${index + 1}`, key])),
@@ -164,22 +175,50 @@ export class FakeWorld {
 
   /** What claw does with an event, with less patience between tries. */
   async #forward(event: FakeEvent): Promise<void> {
+    await this.#deliver("/events/github", event.body, {
+      "x-github-event": event.name,
+      "x-hub-signature-256": signEvent(EVENT_SECRET, event.body),
+    });
+  }
+
+  async #forwardCommit({ body, signature }: ForwardedCommit): Promise<void> {
+    await this.#deliver("/events/dev-null", body, { "x-hub-signature-256": signature });
+  }
+
+  async #deliver(path: string, body: string, headers: Record<string, string>): Promise<void> {
     for (let attempt = 0; attempt < 100; attempt++) {
       try {
-        const response = await fetch(`${this.url}/events/github`, {
-          method: "POST",
-          headers: {
-            "x-github-event": event.name,
-            "x-hub-signature-256": signEvent(EVENT_SECRET, event.body),
-          },
-          body: event.body,
-        });
+        const response = await fetch(this.url + path, { method: "POST", headers, body });
         if (response.ok) return;
       } catch {
         // The hub is down. Try again.
       }
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+  }
+
+  /** A thread on dev-null.sh, with an answer to it. */
+  sampleThread(): FakeCommit {
+    const now = Date.now();
+    const root = this.bridge.say(
+      null,
+      "dtinth",
+      "@dtinth-bot can the transit map work offline? I lose it in every tunnel",
+      { at: now - 3 * HOUR },
+    );
+    const answer = [
+      "◆ Yes, with a service worker",
+      "\u3000→ the map and all stations are 340 KB",
+      "\u3000→ it updates by itself when you're back online",
+      "",
+      "@dtinth shall I try it on a branch first? `git switch offline`",
+    ].join("\n");
+    this.bridge.say(root, "dtinth-bot", answer, {
+      at: now - 2 * HOUR,
+      postedBy: "transit",
+      quiet: true,
+    });
+    return root;
   }
 
   /** A few issues that look like a real afternoon. */

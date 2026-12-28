@@ -1,6 +1,7 @@
 import { useStore } from "@nanostores/react";
 import { type FormEvent, type ReactNode, useState } from "react";
-import { isAgentName, suggestAgentName, toAgentName } from "../../shared/agents.ts";
+import { isAgentName, toAgentName } from "../../shared/agents.ts";
+import { suggestAgentName } from "../../shared/threads.ts";
 import { readCode } from "../../shared/sessions.ts";
 import type { PairingView } from "../../shared/types.ts";
 import { useAction } from "../hooks/useAction.ts";
@@ -79,8 +80,7 @@ function ApproveSession({ pairing }: { pairing: PairingView }) {
   const { busy, problem, run } = useAction();
   const channels = (state?.channels ?? []).filter(({ status }) => status === "open");
   const channel = channels.find(({ id }) => id === chosen);
-  const start =
-    channel && (channel.agent ?? suggestAgentName(channel.thread.repo, channel.thread.number));
+  const start = channel && (channel.agent ?? suggestAgentName(channel.thread));
   const name = typed ?? start ?? "";
   const before = state?.agents.find((agent) => agent.name === name)?.paired;
   const submit = (event: FormEvent) => {
