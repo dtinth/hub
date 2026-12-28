@@ -8,7 +8,7 @@
  * too many costs an agent a look and nothing else.
  */
 import { randomUUID } from "node:crypto";
-import { isSessionId, type Place } from "../shared/agents.ts";
+import type { Place } from "../shared/agents.ts";
 import { BOX_OFF_AFTER_MS, type BoxReport, type Call, type Done } from "../shared/calls.ts";
 import type { AgentView, BoxView, KeyView } from "../shared/types.ts";
 import { WAKE_STATES, type WakeState, wakeStatesBefore } from "../shared/wake.ts";
@@ -157,7 +157,7 @@ export class Doorbell {
     const now = this.#now();
     const row = this.#db
       .prepare(
-        `SELECT w.agent_id, w.attempts, w.session_id, a.session_id AS session_now, a.place
+        `SELECT w.attempts, w.session_id, a.session_id AS session_now
          FROM wakes w JOIN agents a ON a.id = w.agent_id
          WHERE w.id = ? AND w.state = 'ringing' AND w.taken_by = ?`,
       )
@@ -169,15 +169,6 @@ export class Doorbell {
       return true;
     }
     if (done.result === "rung") {
-      if (
-        done.session !== undefined &&
-        isSessionId("box", done.session) &&
-        row["place"] === "box"
-      ) {
-        this.#db
-          .prepare("UPDATE agents SET session_id = ? WHERE id = ?")
-          .run(done.session, Number(row["agent_id"]));
-      }
       this.#finish(done.id, "rung", null);
       return true;
     }

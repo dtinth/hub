@@ -31,15 +31,42 @@ if (args[0] === "auth" && args[1] === "status") {
 }
 
 if (args[0] === "agents" && has("--json") && has("--all")) {
-  const entries = state.sessions.map(({ id, kind, running, asking }) => ({
-    cwd: folder,
-    kind,
-    startedAt: 0,
-    sessionId: id,
-    ...(kind === "background" ? { id: id.slice(0, 8), state: asking ? "blocked" : "done" } : {}),
-    ...(running ? { pid: 4242, status: asking ? "waiting" : "idle" } : {}),
-  }));
+  const entries = state.sessions.map((entry) => {
+    const { id, kind, asking, busy = false, startsIn = 0 } = entry;
+    const running = entry.running && startsIn === 0;
+    if (startsIn > 0) entry.startsIn = startsIn - 1;
+    const doing = asking ? "blocked" : busy ? "working" : "done";
+    return {
+      cwd: folder,
+      kind,
+      startedAt: 0,
+      sessionId: id,
+      ...(kind === "background" ? { id: id.slice(0, 8), state: doing } : {}),
+      ...(running ? { pid: 4242, status: asking ? "waiting" : busy ? "busy" : "idle" } : {}),
+    };
+  });
+  save();
   console.log(JSON.stringify(entries, null, 2));
+  process.exit();
+}
+
+if (args[0] === "respawn") {
+  const session = state.sessions.find(({ id }) => id.slice(0, 8) === args[1]);
+  if (!session) refuse(`No background session matches ${args[1]}`);
+  if (session.build === "old") delete session.build;
+  session.restarts = (session.restarts ?? 0) + 1;
+  session.startsIn = 1;
+  save();
+  console.log(`respawned ${args[1]}`);
+  process.exit();
+}
+
+if (args[0] === "stop") {
+  const session = state.sessions.find(({ id }) => id.slice(0, 8) === args[1]);
+  if (!session) refuse(`No background session matches ${args[1]}`);
+  session.running = false;
+  save();
+  console.log(`stopped ${args[1]}`);
   process.exit();
 }
 
@@ -74,7 +101,9 @@ if (has("--bg")) {
   if (session.running) {
     id = crypto.randomUUID();
     state.sessions.push({ id, kind: "background", running: true, asking: false });
-    console.log("note: that session is running already, so this is a copy of it");
+    console.log(
+      `note: session ${wanted.slice(0, 8)} is already running in the background, so this started a copy as ${id.slice(0, 8)}. \`claude attach ${wanted.slice(0, 8)}\` opens the original.`,
+    );
   } else {
     session.kind = "background";
     session.running = true;
@@ -89,8 +118,16 @@ if (!session.running) refuse("The stand-in only opens running sessions.");
 if (!process.stdin.isTTY || !process.stdout.isTTY) {
   refuse(`Session ${wanted} is running in the background. Open it: claude attach ${wanted}`);
 }
+const short = wanted.slice(0, 8);
+console.log(`Sending your prompt to the background session (${short})…`);
 if (session.asking || /^[/!]/.test(words)) {
-  refuse(`${wanted} is running. Your prompt was not sent to it, because it waits for an answer.`);
+  refuse(`"a session" is running. Your prompt was not sent to it: it waits for an answer.`);
+}
+if (session.build !== undefined) {
+  // Word for word what 2.1.358 printed on a real box, with the line breaks of its terminal.
+  refuse(
+    `"a session" is running in the background (${short}). Your prompt was\nnot sent to it: it runs a different Claude Code build. Run \`claude attach\n${short}\` to open it, or \`claude stop ${short}\` first to resume it here.\nAdd --fork-session to branch off a copy instead.`,
+  );
 }
 hear(wanted, words);
 console.log(

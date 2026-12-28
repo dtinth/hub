@@ -5,7 +5,6 @@ import { agentStatus, boxTrouble } from "../src/web/agent.ts";
 import { CLOUD_SESSION, World } from "./world.ts";
 
 const HERE = "0f9a1c2e-1111-4222-8333-abcdefabcdef";
-const COPY = "0f9a1c2e-9999-4222-8333-abcdefabcdef";
 const OTHER_SESSION = "cse_01Zz9Yy8Xx7Ww6Vv5Uu4Tt3";
 const MINUTE = 60_000;
 
@@ -140,24 +139,13 @@ describe("handing calls to a box", () => {
     expect(await world.takeCalls(key)).toMatchObject([{ session: OTHER_SESSION }]);
   });
 
-  test("a session that went on in a copy is found there the next time", async () => {
-    await world.tool("pair", { agent: "claw-12", place: "box", box: "homelab", session: HERE });
-    await world.send(channel, "One");
-    await report((await take()).id, { result: "rung", session: COPY });
-    await world.send(channel, "Two");
-    expect(await take()).toMatchObject({ session: COPY });
-  });
-
-  test("a box can't report on a call that another one took, nor put in a wrong address", async () => {
+  test("a box can't report on a call that another one took", async () => {
     await world.tool("pair", { agent: "claw-12", place: "box", box: "homelab", session: HERE });
     await world.send(channel, "One");
     const call = await take();
     const other = await world.addBox("Laptop");
     await world.takeCalls(other, { host: "laptop", done: [{ id: call.id, result: "rung" }] });
     expect(await wake()).toMatchObject({ state: "ringing" });
-    await report(call.id, { result: "rung", session: "--help" });
-    await world.send(channel, "Two");
-    expect(await take()).toMatchObject({ session: HERE });
   });
 });
 
