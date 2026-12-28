@@ -1,12 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import {
-  excerpt,
-  mentions,
-  parseQuickReplies,
-  parseThreadRef,
-  sameText,
-  shorten,
-} from "../src/shared/text.ts";
+import { excerpt, mentions, parseQuickReplies, sameText, shorten } from "../src/shared/text.ts";
 
 describe("mentions", () => {
   test.each([
@@ -52,18 +45,4 @@ test("shortening keeps Thai vowels with their letters", () => {
 test("line ends don't make two texts different", () => {
   expect(sameText("a\r\nb\n", "a\nb")).toBe(true);
   expect(sameText("a b", "a\nb")).toBe(false);
-});
-
-test.each([
-  ["https://github.com/dtinth/claw/issues/5", { repo: "dtinth/claw", number: 5 }],
-  [" https://github.com/dtinth/claw/pull/7/files#diff-1 ", { repo: "dtinth/claw", number: 7 }],
-  ["https://claw.dt.in.th/dtinth/claw/issues/5", { repo: "dtinth/claw", number: 5 }],
-  ["/dtinth/claw/issues/5", { repo: "dtinth/claw", number: 5 }],
-  ["dtinth/dt.in.th#12", { repo: "dtinth/dt.in.th", number: 12 }],
-  ["https://github.com/dtinth/claw", null],
-  ["https://github.com/../claw/issues/5", null],
-  ["dtinth/claw#0", null],
-  ["hello", null],
-])("parseThreadRef(%j)", (input, expected) => {
-  expect(parseThreadRef(input)).toEqual(expected);
 });

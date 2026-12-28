@@ -1,4 +1,4 @@
-import type { MessageView, OutboxView } from "../../shared/types.ts";
+import type { MessageView, OutboxView, ThreadView } from "../../shared/types.ts";
 import { useAction } from "../hooks/useAction.ts";
 import { useCopy } from "../hooks/useCopy.ts";
 import { useNow } from "../hooks/useNow.ts";
@@ -6,7 +6,10 @@ import { discardOutbox, dropUnsaved, retryOutbox, retryUnsaved, type Unsaved } f
 import { clock, fullTime } from "../time.ts";
 import { Markdown } from "./Markdown.tsx";
 
-export function Message({ message, repo }: { message: MessageView; repo: string }) {
+/** Whose `#12` a comment means. dev-null.sh has no such thing, and shows its text as it is. */
+const repoOf = (thread: ThreadView) => (thread.source === "github" ? thread.repo : null);
+
+export function Message({ message, thread }: { message: MessageView; thread: ThreadView }) {
   const now = useNow();
   const { copied, copy } = useCopy();
   return (
@@ -34,18 +37,41 @@ export function Message({ message, repo }: { message: MessageView; repo: string 
       </header>
       {message.deleted ? (
         <p className="gone">Deleted on GitHub</p>
-      ) : message.body.trim() === "" ? (
-        <p className="gone">No text</p>
       ) : (
-        <Markdown text={message.body} repo={repo} author={message.authorKind} />
+        <>
+          {message.body.trim() !== "" ? (
+            <Markdown text={message.body} repo={repoOf(thread)} author={message.authorKind} />
+          ) : (
+            message.images.length === 0 && <p className="gone">No text</p>
+          )}
+          <Pictures message={message} />
+        </>
       )}
     </article>
   );
 }
 
-/** A message that isn't on GitHub yet, whether this device or the hub is holding it. */
-export function Pending(props: { message: OutboxView | Unsaved; repo: string }) {
-  const { message, repo } = props;
+/** A stranger's pictures don't load by themselves, or the stranger could see when this page is open. */
+function Pictures({ message }: { message: MessageView }) {
+  if (message.images.length === 0) return null;
+  return (
+    <div className="pictures">
+      {message.images.map((url, index) => (
+        <a key={url} href={url} target="_blank" rel="noopener noreferrer">
+          {message.authorKind === "other" ? (
+            `Picture ${index + 1}`
+          ) : (
+            <img src={url} alt={`Attachment ${index + 1}`} loading="lazy" />
+          )}
+        </a>
+      ))}
+    </div>
+  );
+}
+
+/** A message that isn't on its site yet, whether this device or the hub is holding it. */
+export function Pending(props: { message: OutboxView | Unsaved; thread: ThreadView }) {
+  const { message, thread } = props;
   const { busy, problem, run } = useAction();
   const inHub = "state" in message;
   const from = inHub ? message.senderKind : "me";
@@ -73,7 +99,7 @@ export function Pending(props: { message: OutboxView | Unsaved; repo: string }) 
         <strong>{inHub ? message.sender : "You"}</strong>
         <span className="status">{status}</span>
       </header>
-      <Markdown text={message.body} repo={repo} author={from} />
+      <Markdown text={message.body} repo={repoOf(thread)} author={from} />
       {!stuck && message.error !== null && <p className="hint">{message.error}</p>}
       {stuck && (
         <footer>

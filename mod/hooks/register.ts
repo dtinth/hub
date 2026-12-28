@@ -251,12 +251,15 @@ export function register(on: On, options: { hub: string }): void {
     await $.tool.register({
       name: "answer",
       description:
-        "Answers the user in the hub, as a comment on the channel's GitHub issue. Use it when a message came from the hub. Mention the user, as the message tells you, only when it is their turn: when you need a decision or have finished. To offer quick replies, end the text with an HTML comment that starts with the line 'Suggested quick replies:' and has one '- ' line for each.",
+        "Answers the user in the hub, which posts it where the channel's conversation is: on its GitHub issue, or on dev-null.sh. Use it when a message came from the hub. Mention the user, as the message tells you, only when it is their turn: when you need a decision or have finished. On GitHub, to offer quick replies, end the text with an HTML comment that starts with the line 'Suggested quick replies:' and has one '- ' line for each.",
       inputSchema: {
         type: "object",
         properties: {
           channel: CHANNEL,
-          text: { type: "string", description: "The comment, in GitHub's Markdown." },
+          text: {
+            type: "string",
+            description: "The answer, in GitHub's Markdown, or in plain text for dev-null.sh.",
+          },
         },
         required: ["channel", "text"],
       },

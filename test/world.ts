@@ -2,11 +2,13 @@
 import type { PairingOffer } from "../src/shared/sessions.ts";
 import { FakeGitHub, type FakeEvent, signEvent } from "../dev/fakeGitHub.ts";
 import { FakeClaw } from "../dev/fakeClaw.ts";
+import { FakeBridge } from "../dev/fakeBridge.ts";
 import { createClaw } from "../src/server/claw.ts";
 import { createApp } from "../src/server/app.ts";
 import { type Config, loadConfig } from "../src/server/config.ts";
 import { Courier } from "../src/server/courier.ts";
 import { type Db, openDb } from "../src/server/db.ts";
+import { createDevNull } from "../src/server/devnull.ts";
 import { Line } from "../src/server/line.ts";
 import { createGitHubApi } from "../src/server/github.ts";
 import { Secret } from "../src/server/secret.ts";
@@ -27,6 +29,9 @@ export const testConfig: Config = loadConfig({
   SOCKUDO_APP_ID: "hub",
   SOCKUDO_APP_KEY: "hub-key",
   SOCKUDO_APP_SECRET: "hub-secret",
+  DEVNULL_BRIDGE_URL: "https://bridge.test",
+  DEVNULL_BRIDGE_TOKEN: "dnb_token",
+  DEVNULL_BRIDGE_SECRET: "d".repeat(32),
 });
 
 export const CLOUD_SESSION = "session_01Aa2Bb3Cc4Dd5Ee6Ff7Gg8";
@@ -47,8 +52,15 @@ export class World {
   #key: string | null = null;
   store!: Store;
   readonly claw = new FakeClaw(this.github, { secret: EVENT_SECRET, now: () => this.now });
+  readonly bridge = new FakeBridge({
+    token: "dnb_token",
+    secret: "d".repeat(32),
+    now: () => this.now,
+  });
   /** Whether the hub is told where claw is. */
   knowsClaw = false;
+  /** Whether the hub is told where the dev-null.sh bridge is. */
+  knowsBridge = false;
   courier!: Courier;
   line = new Line();
   /** How long the hub holds a session's question open. */
@@ -85,6 +97,10 @@ export class World {
       },
     });
     this.store.recoverAfterRestart();
+    const config = this.knowsBridge ? testConfig : { ...testConfig, devNull: null };
+    const devNull =
+      config.devNull &&
+      createDevNull({ ...config, ...config.devNull }, { fetch: this.bridge.fetch });
     this.courier = new Courier({
       store: this.store,
       github,
@@ -92,16 +108,18 @@ export class World {
       claw: this.knowsClaw
         ? createClaw({ ...testConfig, clawUrl: "https://claw.test" }, { fetch: this.claw.fetch })
         : null,
+      devNull,
       log,
       now: () => this.now,
       wait: async () => this.whileWaiting(),
     });
     this.app = createApp({
-      config: testConfig,
+      config,
       store: this.store,
       github,
       signal,
       courier: this.courier,
+      devNull,
       line,
       holdMs: this.holdMs,
       log,
@@ -130,6 +148,21 @@ export class World {
   async deliverAll(): Promise<string[]> {
     const changes: string[] = [];
     for (const event of this.github.events.splice(0)) changes.push(await this.deliver(event));
+    return changes;
+  }
+
+  /** Hands over what the bridge has forwarded since the last call. Returns what changed. */
+  async forwardAll(): Promise<string[]> {
+    const changes: string[] = [];
+    for (const event of this.bridge.events.splice(0)) {
+      const response = await this.app.request("/events/dev-null", {
+        method: "POST",
+        headers: { "x-hub-signature-256": event.signature },
+        body: event.body,
+      });
+      const answer = (await response.json()) as { change?: string };
+      changes.push(answer.change ?? String(response.status));
+    }
     return changes;
   }
 

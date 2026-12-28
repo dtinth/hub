@@ -9,6 +9,7 @@ import { createClaw } from "./claw.ts";
 import { ConfigError, loadConfig } from "./config.ts";
 import { Courier } from "./courier.ts";
 import { openDb } from "./db.ts";
+import { createDevNull } from "./devnull.ts";
 import { createGitHubApi } from "./github.ts";
 import { Line } from "./line.ts";
 import { servePage } from "./page.ts";
@@ -29,7 +30,8 @@ function start(): void {
   store.recoverAfterRestart();
   const github = createGitHubApi(config);
   const claw = config.clawUrl === null ? null : createClaw({ ...config, clawUrl: config.clawUrl });
-  const courier = new Courier({ store, github, signal, claw });
+  const devNull = config.devNull && createDevNull({ ...config, ...config.devNull });
+  const courier = new Courier({ store, github, signal, claw, devNull });
   // dist/server/main.mjs sits beside the other parts. When run from the source, they are from the
   // last build.
   const built = (part: string) =>
@@ -45,6 +47,7 @@ function start(): void {
     github,
     signal,
     courier,
+    devNull,
     line,
     page: servePage(process.env["WEB_DIR"] ?? built("web"), config),
     boxProgram: () => readFile(built("box/hub-box.mjs"), "utf8"),
@@ -52,6 +55,7 @@ function start(): void {
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, () => {
     console.log(
       `The hub is at ${config.baseUrl} (port ${config.port}), for @${config.allowedLogin}. ` +
+        (config.devNull ? `dev-null.sh through ${config.devNull.bridgeUrl}. ` : "") +
         `Live signal: ${config.sockudo ? config.sockudo.url : "off, the page checks every minute"}.`,
     );
   });

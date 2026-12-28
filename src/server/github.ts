@@ -91,6 +91,7 @@ export function readThread(repo: string, isPrivate: boolean, issue: Json): Threa
   const isPull = asPull !== null || "merged_at" in issue;
   const merged = Boolean(asPull?.["merged_at"] ?? issue["merged_at"]);
   return {
+    source: "github",
     repo,
     number,
     kind: isPull ? "pull" : "issue",

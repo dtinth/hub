@@ -1,8 +1,8 @@
 # States
 
-## A message on its way to GitHub
+## A message on its way out
 
-`src/shared/outbox.ts` holds these steps. The store refuses every other one, and `test/featureMap.test.ts` keeps this drawing equal to the code.
+`src/shared/outbox.ts` holds these steps. The store refuses every other one, and `test/featureMap.test.ts` keeps this drawing equal to the code. What GitHub means here is dev-null.sh for an agent's answer in a channel for a thread there.
 
 ```mermaid
 stateDiagram-v2
@@ -26,8 +26,9 @@ stateDiagram-v2
 | `unsure`  | GitHub didn't answer, so the comment may be there | Not sure it arrived       |
 | `failed`  | GitHub refused it                                 | Not sent, with the reason |
 
-- **`unsure` to `queued`** happens to my own messages only when I ask, and only after the hub has looked for the comment on the issue. An agent's answer goes back in line by itself each minute, because claw looks before it posts again.
-- **`sending` to `queued`** happens when claw says that it posted nothing and wants a new pass. The hub gets one the next time I open the page.
+- **`unsure` to `queued`** happens to my own messages only when I ask, and only after the hub has looked for the comment on the issue. An agent's answer goes back in line by itself each minute, because claw and the dev-null.sh bridge look before they post again.
+- **`sending` to `queued`** happens when claw says that it posted nothing and wants a new pass. The hub gets one the next time I open the page. It also happens when the bridge no longer takes the hub's token.
+- **`unsure` to `failed`,** through `queued` and `sending`, happens to an answer for dev-null.sh when the bridge has named a problem for an hour.
 - **`sent` to `unsure`** corrects a mix-up between two messages with the same text.
 - **A restart** turns `sending` into `unsure`.
 

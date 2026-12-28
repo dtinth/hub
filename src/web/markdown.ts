@@ -1,4 +1,4 @@
-/** Turns a GitHub comment into safe HTML. */
+/** Turns a GitHub comment, or the plain text of a dev-null.sh commit, into safe HTML. */
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import type { AuthorKind } from "../shared/types.ts";
@@ -135,5 +135,65 @@ export function renderMarkdown(body: string, repo: string, author: AuthorKind): 
   hangLines(fragment);
   const holder = document.createElement("div");
   holder.append(fragment);
+  return holder.innerHTML;
+}
+
+const FENCE = /^```[^\n]*\n([\s\S]*?)\n?^```[ \t]*$/gm;
+/** `code`, an address without the full stop after it, or `@name`: all that dev-null.sh marks up. */
+const INLINE =
+  /`([^`\n]+)`|(https?:\/\/[^\s<>"]*[^\s<>".,;:!?'()[\]])|(?<![\w@/.-])@([a-z\d][a-z\d-]*)/gi;
+
+function plainLine(line: string): Node[] {
+  const parts: Node[] = [];
+  let end = 0;
+  for (const match of line.matchAll(INLINE)) {
+    const [whole, code, address, name] = match;
+    const part = document.createElement(code === undefined ? "a" : "code");
+    part.textContent = code ?? whole;
+    if (part instanceof HTMLAnchorElement) {
+      part.href = address ?? `https://dev-null.sh/@${name}`;
+      part.target = "_blank";
+      part.rel = "noopener noreferrer";
+      if (name !== undefined) part.className = "mention";
+    }
+    parts.push(document.createTextNode(line.slice(end, match.index)), part);
+    end = match.index + whole.length;
+  }
+  return [...parts, document.createTextNode(line.slice(end))];
+}
+
+/** Every part is made as text, so nothing in it can become markup. */
+export function renderPlain(body: string): string {
+  const root = document.createDocumentFragment();
+  const addText = (text: string) => {
+    for (const paragraph of text.split(/\n[ \t]*\n+/)) {
+      if (paragraph.trim() === "") continue;
+      const block = document.createElement("p");
+      for (const [index, line] of paragraph
+        .replace(/^\n+|\s+$/g, "")
+        .split("\n")
+        .entries()) {
+        if (index > 0) block.append(document.createElement("br"));
+        block.append(...plainLine(line));
+      }
+      root.append(block);
+    }
+  };
+  const text = body.replace(/\r\n?/g, "\n");
+  let end = 0;
+  for (const match of text.matchAll(FENCE)) {
+    addText(text.slice(end, match.index));
+    const code = document.createElement("code");
+    code.textContent = match[1]!;
+    const block = document.createElement("pre");
+    block.append(code);
+    root.append(block);
+    end = match.index + match[0].length;
+  }
+  addText(text.slice(end));
+  makeWideThingsScroll(root);
+  hangLines(root);
+  const holder = document.createElement("div");
+  holder.append(root);
   return holder.innerHTML;
 }

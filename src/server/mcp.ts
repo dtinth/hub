@@ -10,17 +10,19 @@
 import { randomUUID } from "node:crypto";
 import { isAgentName, isBoxName, isSessionId, type Place } from "../shared/agents.ts";
 import { MAX_COMMENT_LENGTH } from "../shared/text.ts";
+import { SITE_NAMES } from "../shared/threads.ts";
 import type { Courier } from "./courier.ts";
+import { POST_LENGTH } from "./devnull.ts";
 import type { Store } from "./store.ts";
 import { isObject, type Json, stringOr } from "./unknown.ts";
 import { describeChannel } from "./words.ts";
 
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
-const INSTRUCTIONS = `The hub is where the user talks with their agents. Each of its channels is a copy of one GitHub issue or pull request.
+const INSTRUCTIONS = `The hub is where the user talks with their agents. Each of its channels is a copy of one conversation: a GitHub issue or pull request, or a thread on dev-null.sh.
 
 When the user asks you to pair with the hub under a name, call pair once. The pairing never expires. From then on the hub brings you what the user writes in your channels, and wakes this session for it.
 
-What the user writes there comes to you as a message. Lines marked NEW are the user's own words, for you to act on. Call read to look by yourself, or to see more. Answer with answer, which posts a comment on the channel's issue. That works for as long as you are paired, also when your permission for the repository has ended.`;
+What the user writes there comes to you as a message. Lines marked NEW are the user's own words, for you to act on. Call read to look by yourself, or to see more. Answer with answer, which posts where the conversation is. That works for as long as you are paired, also when your permission for a repository has ended.`;
 
 const AGENT = {
   type: "string",
@@ -89,18 +91,21 @@ const TOOLS = [
   },
 ];
 
-/** Added to the others when the hub knows where claw is. */
+/** Added to the others when the hub knows who posts for agents. */
 const ANSWER_TOOL = {
   name: "answer",
   title: "Answer in a channel",
   description:
-    "Posts a comment on the channel's GitHub issue, as the bot. Use it instead of commenting yourself. Mention the user, as read tells you, only when it is their turn: when you need a decision or have finished. A comment without a mention is progress, which they see without being asked for anything. To offer quick replies, end the text with an HTML comment that starts with the line 'Suggested quick replies:' and has one '- ' line for each. If you didn't get an answer from this tool, call it again with the same text. It won't be posted twice.",
+    "Posts your answer where the channel's conversation is, as the bot: a comment on its GitHub issue, or a reply on dev-null.sh. Use it instead of posting yourself. Mention the user, as read tells you, only when it is their turn: when you need a decision or have finished. An answer without a mention is progress, which they see without being asked for anything. On GitHub, to offer quick replies, end the text with an HTML comment that starts with the line 'Suggested quick replies:' and has one '- ' line for each. If you didn't get an answer from this tool, call it again with the same text. It won't be posted twice.",
   inputSchema: {
     type: "object",
     properties: {
       agent: AGENT,
       channel: { type: "string", description: "The channel's ID, as read shows it." },
-      text: { type: "string", description: "The comment, in GitHub's Markdown." },
+      text: {
+        type: "string",
+        description: "The answer, in GitHub's Markdown, or in plain text for dev-null.sh.",
+      },
     },
     required: ["agent", "channel", "text"],
     additionalProperties: false,
@@ -182,7 +187,7 @@ async function run(deps: McpDeps, method: string, params: Json): Promise<Json> {
     case "ping":
       return {};
     case "tools/list":
-      return { tools: deps.courier.canPostAnswers ? [...TOOLS, ANSWER_TOOL] : TOOLS };
+      return { tools: canAnswerAnywhere(deps) ? [...TOOLS, ANSWER_TOOL] : TOOLS };
     case "tools/call": {
       const args = isObject(params["arguments"]) ? params["arguments"] : {};
       try {
@@ -196,6 +201,9 @@ async function run(deps: McpDeps, method: string, params: Json): Promise<Json> {
       throw new RpcError(-32601, `The hub doesn't know the method ${method}.`);
   }
 }
+
+const canAnswerAnywhere = ({ courier }: McpDeps) =>
+  courier.canPostAnswers("github") || courier.canPostAnswers("devnull");
 
 /** One of the tools, for a session with the mod. Its token says who it is, so it can't choose. */
 export async function useTool(
@@ -310,16 +318,18 @@ async function answer({ store, courier, onChange }: McpDeps, args: Json): Promis
   const id = stringOr(args["channel"]).trim();
   const text = stringOr(args["text"]).trimEnd();
   if (text.trim() === "") throw new ToolError("text is empty.");
-  if (text.length > MAX_COMMENT_LENGTH) {
-    throw new ToolError("GitHub takes 65,536 characters at most. Shorten it, or answer twice.");
-  }
   const channel = store.channelOfAgent(agent, id);
   if (!channel) {
     throw new ToolError(
       `${agent} isn't paired, or has no channel with that ID. Call read to see yours.`,
     );
   }
-  if (!courier.canPostAnswers || !channel.canAnswer) {
+  const problem = channel.source === "github" ? tooLongForGitHub(text) : wrongForDevNull(text);
+  if (problem) throw new ToolError(problem);
+  if (channel.source === "devnull" && !courier.canPostAnswers("devnull")) {
+    throw new ToolError("The hub isn't connected to dev-null.sh any more. Tell the user.");
+  }
+  if (!courier.canPostAnswers(channel.source) || !channel.canAnswer) {
     throw new ToolError(
       `The hub can't post on ${channel.url} yet. Comment there yourself, with claw exec.`,
     );
@@ -340,5 +350,19 @@ async function answer({ store, courier, onChange }: McpDeps, args: Json): Promis
     onChange();
     throw new ToolError(`Not posted. ${row.error}`);
   }
-  return "Saved, but not on GitHub yet. The hub goes on trying by itself, so don't send it again.";
+  return `Saved, but not on ${SITE_NAMES[channel.source]} yet. The hub goes on trying by itself, so don't send it again.`;
+}
+
+const tooLongForGitHub = (text: string) =>
+  text.length > MAX_COMMENT_LENGTH
+    ? "GitHub takes 65,536 characters at most. Shorten it, or answer twice."
+    : null;
+
+/** The bridge can't tell a post that the site will never take from a site that is down. */
+function wrongForDevNull(text: string): string | null {
+  const { min, max } = POST_LENGTH;
+  if (text.length > max) {
+    return `dev-null.sh takes ${max.toLocaleString("en")} characters at most, and prefers a few lines. Shorten it.`;
+  }
+  return text.trim().length < min ? `dev-null.sh takes ${min} characters at least.` : null;
 }

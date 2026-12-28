@@ -5,6 +5,7 @@ import { agentStatus, boxTrouble } from "../agent.ts";
 import { $live, $reachable, $state, $unsaved, signOut } from "../hub.ts";
 import { $route, openPath } from "../route.ts";
 import { ago, silence } from "../time.ts";
+import { threadLabel } from "../../shared/threads.ts";
 import { LockIcon, PlusIcon } from "./icons.tsx";
 import { useNow } from "../hooks/useNow.ts";
 
@@ -63,7 +64,7 @@ export function Sidebar({ me }: { me: MeView }) {
         <Folded title="Other activity" count={state?.other.length ?? 0}>
           <p className="hint">Tap one to make it a channel.</p>
           {state?.other.map((thread) => (
-            <OtherRow key={`${thread.repo}#${thread.number}`} thread={thread} />
+            <OtherRow key={thread.url} thread={thread} />
           ))}
         </Folded>
       </div>
@@ -152,17 +153,14 @@ function ChannelRow({ channel }: { channel: ChannelSummary }) {
 
 function OtherRow({ thread }: { thread: OtherThread }) {
   const now = useNow();
-  const kind = thread.kind === "pull" ? "pull" : "issues";
   return (
-    <PageLink to={`/${thread.repo}/${kind}/${thread.number}`} className="row">
+    <PageLink to={new URL(thread.url).pathname} className="row">
       <span className="row-top">
         <strong>{thread.title}</strong>
         {thread.private && <LockIcon />}
         <time>{ago(thread.lastActivityAt, now)}</time>
       </span>
-      <span className="row-text">
-        {thread.repo}#{thread.number}
-      </span>
+      <span className="row-text">{threadLabel(thread)}</span>
     </PageLink>
   );
 }

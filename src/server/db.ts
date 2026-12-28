@@ -1,8 +1,8 @@
 /**
  * The hub's SQLite file, through Node's own module.
  *
- * GitHub keeps the real conversation. What only the hub knows is the channels, whose turn it is,
- * how far this person has read, and the outbox.
+ * GitHub and dev-null.sh keep the real conversations. What only the hub knows is the channels, whose
+ * turn it is, how far this person has read, and the outbox.
  */
 import { DatabaseSync } from "node:sqlite";
 
@@ -15,7 +15,7 @@ export type Db = DatabaseSync;
  * Agents will answer through the hub too, and the outbox takes their messages already: `sender_kind`
  * is `agent` and `sender` its name.
  */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `
   CREATE TABLE threads (
     id INTEGER PRIMARY KEY,
@@ -168,12 +168,49 @@ const MIGRATIONS = [
   ALTER TABLE agents ADD COLUMN heard_at INTEGER;
   CREATE UNIQUE INDEX agents_token ON agents (token_hash) WHERE token_hash IS NOT NULL;
   `,
+  // Threads on dev-null.sh, which have no repository or number. Their key is the ID of the commit
+  // that the channel starts at. SQLite can't loosen a column, so the table is made again.
+  `
+  CREATE TABLE new_threads (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL CHECK (source IN ('github', 'devnull')),
+    key TEXT NOT NULL,
+    repo TEXT,
+    number INTEGER,
+    kind TEXT CHECK (kind IN ('issue', 'pull')),
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
+    private INTEGER NOT NULL CHECK (private IN (0, 1)),
+    updated_at INTEGER NOT NULL,
+    last_activity_at INTEGER,
+    last_author TEXT,
+    last_excerpt TEXT,
+    synced_at INTEGER,
+    UNIQUE (source, key),
+    CHECK ((source = 'github') = (repo IS NOT NULL)),
+    CHECK ((source = 'github') = (number IS NOT NULL)),
+    CHECK ((source = 'github') = (kind IS NOT NULL))
+  ) STRICT;
+  INSERT INTO new_threads (id, source, key, repo, number, kind, title, url, state, private,
+      updated_at, last_activity_at, last_author, last_excerpt, synced_at)
+    SELECT id, source, key, repo, number, kind, title, url, state, private,
+      updated_at, last_activity_at, last_author, last_excerpt, synced_at FROM threads;
+  DROP TABLE threads;
+  ALTER TABLE new_threads RENAME TO threads;
+  CREATE INDEX threads_activity ON threads (last_activity_at);
+  ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]';
+  -- The commit that an agent's answer goes under. It has to stay the same when the hub tries again.
+  ALTER TABLE outbox ADD COLUMN reply_to TEXT;
+  `,
 ];
 
 export function openDb(path: string): Db {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA busy_timeout = 5000");
-  db.exec("PRAGMA foreign_keys = ON");
+  // A migration may make a table again that others point to. That only works with this off, and
+  // SQLite ignores the switch inside a transaction.
+  db.exec("PRAGMA foreign_keys = OFF");
   if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL");
   const version = Number(db.prepare("PRAGMA user_version").get()?.["user_version"] ?? 0);
   if (version > MIGRATIONS.length) {
@@ -182,9 +219,13 @@ export function openDb(path: string): Db {
   for (let next = version; next < MIGRATIONS.length; next++) {
     transaction(db, () => {
       db.exec(MIGRATIONS[next]!);
+      if (db.prepare("PRAGMA foreign_key_check").all().length > 0) {
+        throw new Error(`Bringing hub.db to version ${next + 1} would leave loose ends in it.`);
+      }
       db.exec(`PRAGMA user_version = ${next + 1}`);
     });
   }
+  db.exec("PRAGMA foreign_keys = ON");
   return db;
 }
 

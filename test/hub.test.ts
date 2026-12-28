@@ -508,6 +508,7 @@ describe("catching up", () => {
     function snapshot() {
       return {
         thread: {
+          source: "github" as const,
           repo: issue.repo,
           number: issue.number,
           kind: "issue" as const,

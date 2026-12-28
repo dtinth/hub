@@ -27,15 +27,26 @@ describe("settings", () => {
     }
   });
 
-  test("Sockudo is optional", () => {
-    const { sockudo } = loadConfig({
-      BASE_URL: "https://hub.test/",
-      SESSION_SECRET: "s".repeat(32),
-      EVENT_SECRET: "e".repeat(32),
-      GITHUB_CLIENT_ID: "a",
-      GITHUB_CLIENT_SECRET: "b",
-    });
-    expect(sockudo).toBeNull();
+  const enough = {
+    BASE_URL: "https://hub.test/",
+    SESSION_SECRET: "s".repeat(32),
+    EVENT_SECRET: "e".repeat(32),
+    GITHUB_CLIENT_ID: "a",
+    GITHUB_CLIENT_SECRET: "b",
+  };
+
+  test("Sockudo and dev-null.sh are optional", () => {
+    expect(loadConfig(enough)).toMatchObject({ sockudo: null, devNull: null });
+  });
+
+  test("one setting for dev-null.sh asks for the other two", () => {
+    const load = (more: Record<string, string>) => () => loadConfig({ ...enough, ...more });
+    const url = { DEVNULL_BRIDGE_URL: "https://bridge.test/" };
+    expect(load(url)).toThrow(/DEVNULL_BRIDGE_TOKEN is required[^]*DEVNULL_BRIDGE_SECRET is/);
+    const short = { ...url, DEVNULL_BRIDGE_TOKEN: "dnb_x", DEVNULL_BRIDGE_SECRET: "short" };
+    expect(load(short)).toThrow("DEVNULL_BRIDGE_SECRET needs at least 32 characters");
+    const { devNull } = load({ ...short, DEVNULL_BRIDGE_SECRET: "b".repeat(32) })();
+    expect(devNull?.bridgeUrl).toBe("https://bridge.test");
   });
 });
 
@@ -73,6 +84,7 @@ describe("signing in", () => {
     const me = await world.app.request("/api/me", { headers: { cookie: line.split(";")[0]! } });
     expect(await me.json()).toEqual({
       login: "dtinth",
+      devNull: false,
       sockudo: { key: "hub-key", url: "https://sockudo.test", channel: "private-hub" },
     });
   });

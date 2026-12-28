@@ -30,6 +30,17 @@ export interface Config {
     webUrl: string;
   };
   sockudo: SockudoConfig | null;
+  /** The way to dev-null.sh. Null when only GitHub is set up. */
+  devNull: DevNullConfig | null;
+}
+
+export interface DevNullConfig {
+  /** Where dev-null-bridge is (`DEVNULL_BRIDGE_URL`). */
+  bridgeUrl: string;
+  /** Lets the hub read and post there (`DEVNULL_BRIDGE_TOKEN`). */
+  token: Secret;
+  /** Signs what the bridge forwards (`DEVNULL_BRIDGE_SECRET`). */
+  eventSecret: Secret;
 }
 
 export interface SockudoConfig {
@@ -98,6 +109,16 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     };
   }
 
+  let devNull: DevNullConfig | null = null;
+  const devNullNames = ["DEVNULL_BRIDGE_URL", "DEVNULL_BRIDGE_TOKEN", "DEVNULL_BRIDGE_SECRET"];
+  if (devNullNames.some((name) => env[name]?.trim())) {
+    devNull = {
+      bridgeUrl: address("DEVNULL_BRIDGE_URL", required("DEVNULL_BRIDGE_URL")),
+      token: new Secret(required("DEVNULL_BRIDGE_TOKEN")),
+      eventSecret: secret("DEVNULL_BRIDGE_SECRET"),
+    };
+  }
+
   const clawUrl = address("CLAW_URL", optional("CLAW_URL", ""));
   const config: Config = {
     baseUrl: address("BASE_URL", required("BASE_URL")),
@@ -117,6 +138,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       webUrl: address("GITHUB_WEB_URL", optional("GITHUB_WEB_URL", "https://github.com")),
     },
     sockudo,
+    devNull,
   };
   if (problems.length > 0) {
     throw new ConfigError(`The hub can't start:\n- ${problems.join("\n- ")}`);

@@ -199,15 +199,15 @@ function plan(): void {
   const sending = $channel.get()?.outbox.some((m) => m.state === "queued" || m.state === "sending");
   const wait = !$reachable.get() ? CHECK_UNREACHABLE_MS : sending ? CHECK_SENDING_MS : CHECK_MS;
   timer = setTimeout(() => {
-    // claw forwards what happens where its app is installed. For other repositories, the open
-    // channel asks GitHub itself.
-    if (wait === CHECK_MS) void refreshFromGitHub();
+    // claw and the bridge forward what happens where they can see it. For other repositories, the
+    // open channel asks GitHub itself.
+    if (wait === CHECK_MS) void refreshFromSite();
     void check();
   }, wait);
 }
 
-/** Has the hub ask GitHub about the open channel. */
-export async function refreshFromGitHub(whole = false): Promise<void> {
+/** Has the hub ask the site about the open channel. */
+export async function refreshFromSite(whole = false): Promise<void> {
   const route = $route.get();
   if (route.screen !== "channel" || $gitHubSignedOut.get()) return;
   try {
@@ -260,7 +260,7 @@ export function start(): () => void {
     $pairing.set(null);
     if (typeof $me.get() === "string") return;
     void check();
-    if (route.screen === "channel") void refreshFromGitHub();
+    if (route.screen === "channel") void refreshFromSite();
   });
   return () => {
     stopped = true;

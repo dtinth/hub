@@ -471,6 +471,40 @@ test("a session on my computer pairs with a code, hears me at once, and answers"
   session.stop();
 });
 
+test("a dev-null.sh thread is a channel, and I answer on the site", async ({
+  page,
+  world,
+  sample,
+  snap,
+}) => {
+  const root = world.sampleThread();
+  await signIn(page, world);
+  await addChannel(page, sample.sidebar);
+  await backToList(page);
+  await page.getByRole("link", { name: "New", exact: true }).click();
+  await page.getByLabel("GitHub issue or pull request").fill(root.id);
+  await page.getByLabel("Name").fill("Offline map");
+  await page.getByRole("button", { name: "Create channel" }).click();
+  await expect(page.getByRole("heading", { name: "Offline map", level: 1 })).toBeVisible();
+  await expect(page.getByRole("article").getByText("it updates by itself")).toBeVisible();
+  await expect(box(page)).toHaveCount(0);
+  const answer = world.bridge.commits.at(-1)!;
+  await expect(page.getByRole("link", { name: "Answer on dev-null.sh" })).toHaveAttribute(
+    "href",
+    `https://dev-null.sh/@dtinth-bot/commits/${answer.id}`,
+  );
+
+  const turn = page.locator(".channel-title .turn");
+  await expect(turn).toHaveText("Your turn");
+
+  // What I post on the site shows up here by itself, and hands the turn to the agent.
+  world.bridge.say(answer, "dtinth", "Yes please, and tell me the size after");
+  await expect(page.getByRole("article").getByText("tell me the size after")).toBeVisible();
+  await expect(turn).toHaveText("Agent's turn");
+  await expectNoSidewaysScroll(page);
+  await snap("25-dev-null");
+});
+
 test("a hostile comment can't run anything", async ({ page, world, sample }) => {
   await signIn(page, world);
   const attack = [

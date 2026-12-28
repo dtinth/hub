@@ -1,6 +1,7 @@
 import { useStore } from "@nanostores/react";
 import { type RefObject, useState } from "react";
-import { isAgentName, suggestAgentName, toAgentName } from "../../shared/agents.ts";
+import { isAgentName, toAgentName } from "../../shared/agents.ts";
+import { suggestAgentName } from "../../shared/threads.ts";
 import type { AgentView, ChannelSummary } from "../../shared/types.ts";
 import { agentStatus, pairingRequest } from "../agent.ts";
 import { useAction } from "../hooks/useAction.ts";
@@ -19,7 +20,7 @@ export function AgentDialog(props: {
   const { dialog, channel, agent } = props;
   const { thread } = channel;
   const known = useStore($state)?.agents ?? [];
-  const start = channel.agent ?? suggestAgentName(thread.repo, thread.number);
+  const start = channel.agent ?? suggestAgentName(thread);
   const [typed, setTyped] = useState<string | null>(null);
   const name = typed ?? start;
   const { busy, problem, run } = useAction();
@@ -46,7 +47,8 @@ export function AgentDialog(props: {
       >
         <h2>Agent for this channel</h2>
         <p className="hint">
-          When you write here, the hub wakes this agent. One agent can have several channels.
+          When you write {thread.source === "github" ? "here" : "in this thread"}, the hub wakes
+          this agent. One agent can have several channels.
         </p>
         <label>
           Its name

@@ -1,21 +1,32 @@
 /**
- * Carries messages between the hub and GitHub.
+ * Carries messages between the hub and the sites where the conversations are.
  *
  * Posting what this person wrote, and fetching what the hub missed, needs their GitHub sign-in, so
  * both run only while the page is open. What an agent answered goes through claw at any time.
+ *
+ * dev-null.sh is simpler: the hub only posts what agents answered there, and the bridge needs no
+ * sign-in of this person's.
  */
 import { sameText } from "../shared/text.ts";
+import { type Source, threadLabel } from "../shared/threads.ts";
 import { type Claw, ClawError } from "./claw.ts";
+import { BridgeError, BridgeUnclearError, type DevNull } from "./devnull.ts";
 import { type GitHubApi, GitHubError, MAX_COMMENTS } from "./github.ts";
 import type { Secret } from "./secret.ts";
 import type { Signal } from "./sockudo.ts";
-import type { Store } from "./store.ts";
+import type { ChannelTarget, IncomingMessage, OutboxRow, Store } from "./store.ts";
 
 /** A fetch asks for a little more than it needs, because clocks differ. */
 const OVERLAP_MS = 2 * 60_000;
 /** How long a comment can take to show up on the issue after GitHub failed to confirm it. */
 const LOOK_AGAIN_MS = 2500;
 const CATCH_UP_AT_ONCE = 4;
+/** The bridge keeps what it couldn't deliver, so asking it for more is rarely worth it. */
+const DEV_NULL_SYNC_MS = 5 * 60_000;
+/** A post can be held back for a moment, and the bridge can't see it then. The hub tries each minute. */
+const DEV_NULL_PAUSE_MS = 55_000;
+/** After this long, a problem that the bridge names isn't one that passes. */
+const DEV_NULL_PATIENCE_MS = 60 * 60_000;
 
 export interface CourierOptions {
   store: Store;
@@ -23,6 +34,8 @@ export interface CourierOptions {
   signal: Signal;
   /** Posts for agents. Null when the hub doesn't know where claw is. */
   claw?: Claw | null;
+  /** Null when the hub isn't connected to dev-null.sh. */
+  devNull?: DevNull | null;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
   log?: (message: string) => void;
@@ -40,6 +53,7 @@ export class Courier {
       wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       log: (message) => console.warn(message),
       claw: null,
+      devNull: null,
       ...options,
     };
   }
@@ -68,7 +82,7 @@ export class Courier {
     const row = store.outboxRow(id);
     if (!row || row.state === "sent") return;
     if (row.senderKind === "agent") {
-      if (!store.pass(row.channelId)) await this.getPass(row.channelId, token);
+      await this.getPass(row.channelId, token);
       if (store.requeue(id)) signal.changed();
       await this.postAnswer(id);
       return;
@@ -83,8 +97,8 @@ export class Courier {
   // ── Answers of agents ───────────────────────────────────────────────────────────────────────
 
   /**
-   * Has claw post an agent's answer, after the ones before it. Unlike this person's messages, these
-   * are tried again by themselves: claw looks at the issue before it posts a second time.
+   * Has an agent's answer posted, after the ones before it. Unlike this person's messages, these are
+   * tried again by themselves: claw and the bridge look before they post a second time.
    */
   postAnswer(id: string): Promise<void> {
     const row = this.#options.store.outboxRow(id);
@@ -94,34 +108,50 @@ export class Courier {
 
   /** Tries every answer that may not have arrived. The hub does this each minute. */
   async postAnswers(): Promise<void> {
-    if (!this.#options.claw) return;
     await Promise.all(this.#options.store.answersOnTheWay().map(({ id }) => this.postAnswer(id)));
   }
 
-  get canPostAnswers(): boolean {
-    return this.#options.claw !== null;
+  /** Whether the hub knows who posts for agents on a site. */
+  canPostAnswers(source: Source): boolean {
+    return (source === "github" ? this.#options.claw : this.#options.devNull) !== null;
+  }
+
+  /** What posts this answer, or null when nothing can at the moment. */
+  #poster(row: OutboxRow): ((since: number | null) => Promise<IncomingMessage>) | null {
+    const { store, claw, devNull, now } = this.#options;
+    if (row.replyTo !== null) {
+      const { replyTo, sender: agent, body: text } = row;
+      const tooSoon = row.attemptedAt !== null && now() - row.attemptedAt < DEV_NULL_PAUSE_MS;
+      if (!devNull || tooSoon) return null;
+      return (since) => devNull.post({ agent, replyTo, text, since });
+    }
+    const pass = store.pass(row.channelId);
+    return claw && pass && ((since) => claw.postComment(pass, row.body, since));
   }
 
   async #deliverAnswer(id: string): Promise<void> {
-    const { store, claw, signal } = this.#options;
+    const { store, signal } = this.#options;
     const row = store.outboxRow(id);
-    const pass = row && store.pass(row.channelId);
-    if (!row || !pass || !claw || row.state === "sent" || row.state === "failed") return;
+    if (!row || row.state === "sent" || row.state === "failed") return;
     const first = store.answersOnTheWay().find((other) => other.channelId === row.channelId);
     // One that is stuck holds back the ones after it, or they would arrive in the wrong order.
     if (first?.id !== id) return;
+    const post = this.#poster(row);
+    if (!post) return;
     if (row.state === "unsure") store.requeue(id);
     if (!store.startSending(id)) return;
     try {
       const since = row.attemptedAt === null ? null : row.createdAt;
-      const comment = await claw.postComment(pass, row.body, since);
+      const comment = await post(since);
       if (store.isClaimed(row.channelId, comment.externalId, id)) {
-        store.markUnsent(id, "failed", "The same words are on the issue already.");
+        store.markUnsent(id, "failed", "The same words are there already.");
       } else {
         store.settle(id, comment);
       }
     } catch (error) {
-      if (!(error instanceof ClawError)) {
+      if (error instanceof BridgeError || error instanceof BridgeUnclearError) {
+        this.#noteBridgeProblem(row, error);
+      } else if (!(error instanceof ClawError)) {
         store.markUnsent(id, "unsure", describe(error));
       } else if (error.status === 401) {
         const problem = `claw wants a new pass: ${error.message}`;
@@ -134,6 +164,18 @@ export class Courier {
     signal.changed();
   }
 
+  #noteBridgeProblem(row: OutboxRow, error: BridgeError | BridgeUnclearError): void {
+    const { store, now } = this.#options;
+    if (error instanceof BridgeUnclearError) {
+      const lasts = error.answered && now() - row.createdAt > DEV_NULL_PATIENCE_MS;
+      store.markUnsent(row.id, lasts ? "failed" : "unsure", error.message);
+    } else if (error.status === 401) {
+      store.requeue(row.id, "The dev-null.sh bridge no longer takes the hub's token.");
+    } else {
+      store.markUnsent(row.id, "failed", `dev-null.sh didn't get it: ${error.message}`);
+    }
+  }
+
   /** Gets claw's leave to post in every channel whose agent can't answer through the hub yet. */
   async getPasses(token: Secret): Promise<void> {
     const { store } = this.#options;
@@ -144,7 +186,7 @@ export class Courier {
   async getPass(channelId: string, token: Secret): Promise<void> {
     const { store, claw, signal } = this.#options;
     const target = store.target(channelId);
-    if (!claw || !target || store.pass(channelId)) return;
+    if (!claw || target?.source !== "github" || store.pass(channelId)) return;
     try {
       store.savePass(channelId, await claw.makePass(token, target.repo, target.number));
       signal.changed();
@@ -174,7 +216,7 @@ export class Courier {
     const { store, github, signal, wait } = this.#options;
     const row = store.outboxRow(id);
     const target = row && store.target(row.channelId);
-    if (!row || !target || !store.startSending(id)) return;
+    if (!row || target?.source !== "github" || !store.startSending(id)) return;
     try {
       const comment = await github.postComment(token, target.repo, target.number, row.body);
       // Whatever app GitHub names, the hub knows who wrote this.
@@ -202,7 +244,7 @@ export class Courier {
     const row = store.outboxRow(id);
     if (!row || row.state === "sent") return true;
     const target = store.target(row.channelId);
-    if (!target) return true;
+    if (target?.source !== "github") return true;
     const since = (row.attemptedAt ?? row.createdAt) - OVERLAP_MS;
     const comments = await github.fetchComments(token, target.repo, target.number, since);
     const found = comments.find(
@@ -237,6 +279,10 @@ export class Courier {
     const { store, github, signal, now } = this.#options;
     const target = store.target(channelId);
     if (!target) return;
+    if (target.source === "devnull") {
+      await this.#syncDevNull(target, whole);
+      return;
+    }
     const startedAt = now();
     const since = whole || target.syncedAt === null ? null : target.syncedAt - OVERLAP_MS;
     const { thread, body, comments } = await github.fetchThread(
@@ -258,6 +304,24 @@ export class Courier {
     if (changed) signal.changed();
   }
 
+  async #syncDevNull(
+    target: Extract<ChannelTarget, { source: "devnull" }>,
+    whole: boolean,
+  ): Promise<void> {
+    const { store, devNull, signal, now } = this.#options;
+    if (!devNull) return;
+    const fresh = target.syncedAt !== null && now() - target.syncedAt < DEV_NULL_SYNC_MS;
+    if (fresh && !whole) return;
+    const startedAt = now();
+    const { commits } = await devNull.fetchThread(target.root);
+    // The bridge doesn't notice what is deleted on the site, so nothing is forgotten here either.
+    const changes = commits.map(
+      ({ path, message }) => store.receiveCommit(path, message, "fetched").change,
+    );
+    store.markSynced(target.id, startedAt);
+    if (changes.some((change) => change === "new" || change === "own")) signal.changed();
+  }
+
   /** Catches up on every open channel that hasn't been looked at for `maxAgeMs`. */
   async catchUp(token: Secret, maxAgeMs: number): Promise<void> {
     const { store, now, log } = this.#options;
@@ -271,7 +335,7 @@ export class Courier {
         } catch (error) {
           // A sign-in that GitHub no longer takes fails the same way for every channel.
           if (error instanceof GitHubError && error.status === 401) throw error;
-          log(`Couldn't catch up on ${target.repo}#${target.number}: ${describe(error)}`);
+          log(`Couldn't catch up on ${threadLabel(target)}: ${describe(error)}`);
         }
       }
     });

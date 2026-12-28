@@ -10,12 +10,6 @@ export function toAgentName(typed: string): string {
   return typed.toLowerCase().replace(/[\s_]/g, "-");
 }
 
-/** A name to start from, such as `claw-12` for `dtinth/claw#12`. */
-export function suggestAgentName(repo: string, number: number): string {
-  const name = (repo.split("/")[1] ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  return `${name.slice(0, 28)}-${number}`.replace(/^-+/, "");
-}
-
 /** Where a session runs: in Claude's cloud, or on one of this person's own boxes. */
 export type Place = { kind: "cloud" } | { kind: "box"; box: string };
 

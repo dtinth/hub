@@ -1,5 +1,6 @@
 import { useStore } from "@nanostores/react";
 import { useEffect } from "react";
+import { isSameThread } from "../../shared/threads.ts";
 import { $state, start } from "../hub.ts";
 import { $route, followHistory, openPath } from "../route.ts";
 
@@ -11,14 +12,10 @@ export function useHub(): void {
   useEffect(start, []);
   useEffect(followHistory, []);
 
-  // An address copied from GitHub opens the channel that has that issue already.
+  // An address copied from the site opens the channel that has that thread already.
   useEffect(() => {
     if (route.screen !== "thread" || !state) return;
-    const channel = state.channels.find(
-      ({ thread }) =>
-        thread.repo.toLowerCase() === route.ref.repo.toLowerCase() &&
-        thread.number === route.ref.number,
-    );
+    const channel = state.channels.find(({ thread }) => isSameThread(thread, route.ref));
     if (channel) openPath(`/c/${channel.id}`, true);
   }, [route, state]);
 

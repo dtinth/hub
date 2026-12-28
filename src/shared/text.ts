@@ -75,30 +75,3 @@ export function sameText(a: string, b: string): boolean {
   const plain = (text: string) => text.replace(/\r\n?/g, "\n").trim();
   return plain(a) === plain(b);
 }
-
-export interface ThreadRef {
-  repo: string;
-  number: number;
-}
-
-/** Reads `https://github.com/owner/repo/issues/12`, `owner/repo#12`, or a claw link to the same page. */
-export function parseThreadRef(input: string): ThreadRef | null {
-  const text = input.trim();
-  const short = text.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
-  if (short) return check(short[1]!, short[2]!);
-  let path = text;
-  try {
-    path = new URL(text).pathname;
-  } catch {
-    // Not an address: it may still be a path, as when the page reads its own location.
-  }
-  const long = path.match(/^\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:\/|$)/);
-  return long ? check(long[1]!, long[2]!) : null;
-
-  function check(repo: string, digits: string): ThreadRef | null {
-    const number = Number(digits);
-    if (!Number.isSafeInteger(number) || number <= 0) return null;
-    if (repo.split("/").some((part) => part === "." || part === "..")) return null;
-    return { repo, number };
-  }
-}
