@@ -188,6 +188,7 @@ label {
   font-size: 14px;
 }
 input[type="text"],
+select,
 textarea {
   width: 100%;
   padding: 10px 12px;
@@ -368,6 +369,12 @@ section.group > h2,
 .row-note {
   color: var(--pink);
 }
+.box-trouble {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line-weak);
+  color: var(--pink);
+  font-size: 14px;
+}
 .sidebar-foot {
   display: flex;
   align-items: center;
@@ -397,29 +404,140 @@ section.group > h2,
   background: var(--red);
 }
 
-/* ── New channel ──────────────────────────────────────────────────────────── */
+/* ── Screens with one form ──────────────────────────────────────────────────────────── */
 
-.new-channel-pane {
+.form-pane {
   height: 100%;
   padding: calc(16px + env(safe-area-inset-top)) 16px 16px;
   overflow-y: auto;
 }
-.new-channel-pane form {
+.form-pane form {
   display: grid;
   gap: 16px;
   max-width: 440px;
   margin: 12vh auto 0;
 }
-.new-channel-pane h1 {
+.form-pane h1 {
   font-size: 20px;
 }
-.new-channel-pane .button {
+.form-pane .button {
   justify-self: start;
 }
+.code {
+  display: block;
+  margin-top: 4px;
+  font: 600 28px/1.3 var(--mono);
+  letter-spacing: 0.12em;
+}
+.form-pane .code-input {
+  font: 600 20px/1.4 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
 @media (max-width: 760px) {
-  .new-channel-pane form {
+  .form-pane form {
     margin-top: 24px;
   }
+}
+
+/* ── Connections ──────────────────────────────────────────────────────────── */
+
+.connections {
+  height: 100%;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+.connections-inner {
+  display: grid;
+  gap: 12px;
+  max-width: 560px;
+  margin: 24px auto 0;
+}
+.connections h1 {
+  font-size: 20px;
+}
+.connections h2 {
+  font-size: 17px;
+}
+.connections section {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+.connections li a,
+.connections .hint a,
+.settings .hint a {
+  text-decoration: underline;
+}
+.keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.keys li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-weak);
+}
+.keys li > span {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.steps summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.steps[open] summary {
+  margin-bottom: 10px;
+}
+.connections section > .button {
+  justify-self: start;
+}
+.key-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.key-form label {
+  flex: 1 1 220px;
+}
+.new-key {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-base);
+}
+.new-key > .button {
+  justify-self: start;
+}
+.connections ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 24px;
+}
+.copy-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-deep);
+}
+.copy-box code {
+  flex: 1;
+  min-width: 0;
+  font: 400 14px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 /* ── Channel ──────────────────────────────────────────────────────────────── */
@@ -471,6 +589,16 @@ section.group > h2,
 .turn[data-turn="me"] {
   color: var(--lime);
   font-weight: 700;
+}
+.agent {
+  overflow: hidden;
+  padding: 0;
+  color: var(--fg-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent[data-stuck] {
+  color: var(--pink);
 }
 .channel-top .problem {
   width: 100%;

@@ -19,6 +19,12 @@ export function ago(at: number, now: number): string {
   });
 }
 
+/** The same inside a sentence: `just now`, `5m ago`, `on Dec 3`. */
+export function since(at: number, now: number): string {
+  if (now - at < MINUTE) return "just now";
+  return now - at < 7 * DAY ? `${ago(at, now)} ago` : `on ${ago(at, now)}`;
+}
+
 /** `2:05 PM` today, and with the date on any other day. */
 export function clock(at: number, now: number): string {
   const time: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };

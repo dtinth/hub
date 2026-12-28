@@ -1,6 +1,7 @@
 import { useStore } from "@nanostores/react";
 import type { MouseEvent, ReactNode } from "react";
-import type { ChannelSummary, MeView, OtherThread } from "../../shared/types.ts";
+import type { BoxView, ChannelSummary, MeView, OtherThread } from "../../shared/types.ts";
+import { agentStatus, boxTrouble } from "../agent.ts";
 import { $live, $reachable, $state, $unsaved, signOut } from "../hub.ts";
 import { $route, openPath } from "../route.ts";
 import { ago, silence } from "../time.ts";
@@ -66,9 +67,25 @@ export function Sidebar({ me }: { me: MeView }) {
           ))}
         </Folded>
       </div>
+      <BoxTroubles boxes={state?.boxes ?? []} />
       <Footer me={me} />
     </nav>
   );
+}
+
+/** Agents sleep on while a box needs something, so this shows wherever the list does. */
+function BoxTroubles({ boxes }: { boxes: BoxView[] }) {
+  const now = useNow();
+  return boxes.map((box) => {
+    const trouble = box.seenAt !== null && boxTrouble(box, now);
+    return (
+      trouble && (
+        <PageLink key={box.id} to="/connections" className="box-trouble">
+          {box.name}: {trouble.text}
+        </PageLink>
+      )
+    );
+  });
 }
 
 function Group(props: { title: string; channels: ChannelSummary[]; className?: string }) {
@@ -104,6 +121,10 @@ function ChannelRow({ channel }: { channel: ChannelSummary }) {
   const unsaved = useStore($unsaved).some((message) => message.channelId === channel.id);
   const silent = channel.turn === "agent" ? silence(channel.lastActivityAt, now) : null;
   const unsent = channel.unsent > 0 || unsaved;
+  const state = useStore($state);
+  const agent = state?.agents.find(({ name }) => name === channel.agent);
+  const called = agent?.wake?.state === "waiting" || agent?.wake?.state === "failed";
+  const asleep = agent && called && agentStatus(agent, state?.boxes ?? [], now).stuck;
   return (
     <PageLink to={`/c/${channel.id}`} className={`row ${channel.unread > 0 ? "unread" : ""}`}>
       <span className="row-top">
@@ -118,6 +139,8 @@ function ChannelRow({ channel }: { channel: ChannelSummary }) {
       </span>
       {unsent ? (
         <span className="row-note">A message hasn't been sent</span>
+      ) : asleep && channel.turn === "agent" ? (
+        <span className="row-note">{channel.agent} couldn't be woken</span>
       ) : silent ? (
         <span className="row-note">Silent for {silent}</span>
       ) : (
@@ -157,6 +180,9 @@ function Footer({ me }: { me: MeView }) {
       <span className="live" data-state={!reachable ? "down" : live} role="status">
         {text}
       </span>
+      <PageLink to="/connections" className="plain">
+        Connections
+      </PageLink>
       <button type="button" className="plain" onClick={() => void signOut()}>
         Sign out {me.login}
       </button>

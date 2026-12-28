@@ -14,11 +14,12 @@
     "noImplicitOverride": true,
     "noImplicitReturns": true,
     "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
     "noUncheckedIndexedAccess": true,
     "noPropertyAccessFromIndexSignature": false,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "test", "dev", "e2e", "*.ts"]
+  "include": ["src", "mod/hooks", "test", "dev", "e2e", "*.ts"]
 }

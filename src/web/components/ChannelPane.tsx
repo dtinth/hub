@@ -6,6 +6,7 @@ import {
   $channel,
   $channelProblem,
   $gitHubSignedOut,
+  $state,
   $unsaved,
   changeChannel,
   refreshFromGitHub,
@@ -13,7 +14,9 @@ import {
 } from "../hub.ts";
 import { useFollowEnd } from "../hooks/useFollowEnd.ts";
 import { useMarkRead } from "../hooks/useMarkRead.ts";
+import { agentStatus } from "../agent.ts";
 import { silence } from "../time.ts";
+import { AgentDialog } from "./AgentDialog.tsx";
 import { Composer } from "./Composer.tsx";
 import { BackIcon, DoneIcon, DownIcon, LockIcon, MoreIcon, OutIcon } from "./icons.tsx";
 import { Message, Pending } from "./Message.tsx";
@@ -113,6 +116,10 @@ function ChannelTop({ view }: { view: ChannelView }) {
   const { thread } = channel;
   const now = useNow();
   const menu = useRef<HTMLDialogElement>(null);
+  const agentDialog = useRef<HTMLDialogElement>(null);
+  const state = useStore($state);
+  const agent = state?.agents.find(({ name }) => name === channel.agent) ?? null;
+  const status = agent && agentStatus(agent, state?.boxes ?? [], now);
   const { busy, problem, run } = useAction();
   const done = channel.status === "done";
   const silent = channel.turn === "agent" ? silence(channel.lastActivityAt, now) : null;
@@ -143,6 +150,14 @@ function ChannelTop({ view }: { view: ChannelView }) {
             {thread.state !== "open" && ` (${thread.state})`}
             <OutIcon />
           </a>
+          <button
+            type="button"
+            className="plain agent"
+            data-stuck={status?.stuck || undefined}
+            onClick={() => agentDialog.current?.showModal()}
+          >
+            {status ? `${channel.agent}: ${status.text}` : (channel.agent ?? "Choose an agent")}
+          </button>
         </p>
       </div>
       <button
@@ -169,6 +184,7 @@ function ChannelTop({ view }: { view: ChannelView }) {
         </p>
       )}
       <Settings dialog={menu} view={view} />
+      <AgentDialog dialog={agentDialog} channel={channel} agent={agent} />
     </header>
   );
 }

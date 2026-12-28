@@ -17,7 +17,7 @@ export function NewChannel({ thread }: { thread?: ThreadRef }) {
     run(() => createChannel(link, name));
   };
   return (
-    <div className="new-channel-pane">
+    <div className="form-pane">
       <PageLink to="/" className="back">
         <BackIcon /> Channels
       </PageLink>

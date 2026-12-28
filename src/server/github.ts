@@ -8,11 +8,10 @@ import { type Json, objectOr, stringOr } from "./unknown.ts";
 /** GitHub said no. `status` is its answer. */
 export class GitHubError extends Error {
   override name = "GitHubError";
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 

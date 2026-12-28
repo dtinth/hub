@@ -9,8 +9,10 @@ export interface Config {
   dataDir: string;
   /** Encrypts the sign-in cookie (`SESSION_SECRET`). Changing it signs everyone out. */
   sessionSecret: Secret;
-  /** Signs the events that claw forwards (`EVENT_SECRET`). */
+  /** Signs the events that claw forwards, and what the hub asks of claw (`EVENT_SECRET`). */
   eventSecret: Secret;
+  /** Where claw is (`CLAW_URL`), so that it can post what agents answer. */
+  clawUrl: string | null;
   /** The only GitHub account that may sign in (`ALLOWED_LOGIN`). */
   allowedLogin: string;
   /** Accounts whose comments count as an agent's (`AGENT_LOGINS`), in lower case. */
@@ -96,12 +98,14 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     };
   }
 
+  const clawUrl = address("CLAW_URL", optional("CLAW_URL", ""));
   const config: Config = {
     baseUrl: address("BASE_URL", required("BASE_URL")),
     port,
     dataDir: optional("DATA_DIR", "./data"),
     sessionSecret: secret("SESSION_SECRET"),
     eventSecret: secret("EVENT_SECRET"),
+    clawUrl: clawUrl || null,
     allowedLogin: optional("ALLOWED_LOGIN", "dtinth"),
     agentLogins: list("AGENT_LOGINS", "dtinth-claw[bot]"),
     ownApps: list("OWN_APPS", "dtinth-claw"),

@@ -48,13 +48,18 @@ export function Pending(props: { message: OutboxView | Unsaved; repo: string }) 
   const { message, repo } = props;
   const { busy, problem, run } = useAction();
   const inHub = "state" in message;
+  const from = inHub ? message.senderKind : "me";
+  // The hub goes on trying an agent's answer by itself, so only a refusal needs this person.
   const stuck = inHub
-    ? message.state === "failed" || message.state === "unsure"
+    ? message.state === "failed" || (message.state === "unsure" && from === "me")
     : message.error !== null;
   const status = inHub
-    ? { queued: "Waiting", sending: "Sending", unsure: "Not sure it arrived", failed: "Not sent" }[
-        message.state
-      ]
+    ? {
+        queued: "Waiting",
+        sending: "Sending",
+        unsure: from === "me" ? "Not sure it arrived" : "Trying again",
+        failed: "Not sent",
+      }[message.state]
     : stuck
       ? "Not sent"
       : "Waiting for the hub";
@@ -63,12 +68,13 @@ export function Pending(props: { message: OutboxView | Unsaved; repo: string }) 
   const discard = () =>
     run(inHub ? () => discardOutbox(message.id) : async () => dropUnsaved(message.id));
   return (
-    <article className="message pending" data-from="me" data-stuck={stuck || undefined}>
+    <article className="message pending" data-from={from} data-stuck={stuck || undefined}>
       <header>
         <strong>{inHub ? message.sender : "You"}</strong>
         <span className="status">{status}</span>
       </header>
-      <Markdown text={message.body} repo={repo} author="me" />
+      <Markdown text={message.body} repo={repo} author={from} />
+      {!stuck && message.error !== null && <p className="hint">{message.error}</p>}
       {stuck && (
         <footer>
           <p role="alert">{problem ?? message.error}</p>

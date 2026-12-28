@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, test } from "vite-plus/test";
-import { ago, silence } from "../src/web/time.ts";
+import { ago, silence, since } from "../src/web/time.ts";
 
 let render: (typeof import("../src/web/markdown.ts"))["renderMarkdown"];
 beforeAll(async () => {
@@ -75,6 +75,8 @@ test("times are short", () => {
   expect(ago(now - 30_000, now)).toBe("now");
   expect(ago(now - 5 * 60_000, now)).toBe("5m");
   expect(ago(now - 30 * hour, now)).toBe("1d");
+  expect(since(now - 5 * 60_000, now)).toBe("5m ago");
+  expect(since(now - 22 * 24 * hour, now)).toBe("on Dec 3");
   expect(silence(now - 5 * hour, now)).toBeNull();
   expect(silence(now - 7 * hour, now)).toBe("7 hours");
   expect(silence(now - 72 * hour, now)).toBe("3 days");

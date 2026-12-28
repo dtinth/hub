@@ -1,0 +1,4 @@
+{
+  "description": "Listens to the hub and answers there",
+  "modules": ["./register.ts"]
+}

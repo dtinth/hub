@@ -10,7 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, type ServerType } from "@hono/node-server";
+import { Secret } from "../src/server/secret.ts";
+import { sealSession } from "../src/server/session.ts";
 import { type FakeEvent, FakeGitHub, type FakeIssue, signEvent } from "./fakeGitHub.ts";
+import { FakeClaw } from "./fakeClaw.ts";
 import { FakeSockudo } from "./fakeSockudo.ts";
 
 const BOT = "dtinth-claw[bot]";
@@ -30,18 +33,23 @@ const SESSION_SECRET = "session-secret-".padEnd(32, "s");
 export class FakeWorld {
   readonly github = new FakeGitHub();
   readonly sockudo = new FakeSockudo();
+  readonly claw = new FakeClaw(this.github, { secret: EVENT_SECRET });
   readonly #folder = mkdtempSync(join(tmpdir(), "hub-"));
   url = "";
   /** Everything the hub has printed. */
   output = "";
+  /** Keys that a test made, which must not turn up anywhere either. */
+  readonly keys: string[] = [];
+  connectorKey = "";
   #hub: ChildProcess | null = null;
-  #gitHubServer: ServerType | null = null;
+  readonly #servers: ServerType[] = [];
   #environment: Record<string, string> = {};
 
   async start(port = 0): Promise<this> {
     await this.sockudo.listen();
     const gitHub = await listen(this.github.app.fetch, 0);
-    this.#gitHubServer = gitHub.server;
+    const claw = await listen(this.claw.app.fetch, 0);
+    this.#servers.push(gitHub.server, claw.server);
     // The hub's own address has to be known before it starts, so find a free one first.
     const probe = await listen(() => new Response(""), port);
     await new Promise((resolve) => probe.server.close(resolve));
@@ -53,6 +61,7 @@ export class FakeWorld {
       DATA_DIR: this.#folder,
       SESSION_SECRET,
       EVENT_SECRET,
+      CLAW_URL: `http://localhost:${claw.port}`,
       GITHUB_CLIENT_ID: "client",
       GITHUB_CLIENT_SECRET: "github-client-secret",
       GITHUB_API_URL: gitHubUrl,
@@ -103,7 +112,7 @@ export class FakeWorld {
   async stop(): Promise<void> {
     await this.stopHub();
     this.sockudo.close();
-    this.#gitHubServer?.close();
+    for (const server of this.#servers) server.close();
   }
 
   /** Every secret that turned up in what the hub printed or saved. There should be none. */
@@ -118,7 +127,39 @@ export class FakeWorld {
       EVENT_SECRET,
       GITHUB_CLIENT_SECRET: "github-client-secret",
       SOCKUDO_APP_SECRET: this.sockudo.secret,
+      ...Object.fromEntries(this.keys.map((key, index) => [`key ${index + 1}`, key])),
     }).flatMap(([name, value]) => (text.includes(value) ? [name] : []));
+  }
+
+  /** Signs in without a browser. Returns what asks the hub in this person's name. */
+  async signIn(): Promise<(method: string, path: string, body?: unknown) => Promise<Response>> {
+    const session = { login: "dtinth", token: new Secret(this.github.token) };
+    const cookie = `hub_session=${await sealSession(session, new Secret(SESSION_SECRET))}`;
+    return (method, path, body) =>
+      fetch(`${this.url}/api${path}`, {
+        method,
+        headers: { cookie, "x-hub": "1", "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+  }
+
+  /** Uses a tool of the connector, as a session does. */
+  async tool(name: string, args: Record<string, unknown>): Promise<string> {
+    const response = await fetch(`${this.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${this.connectorKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    const answer = (await response.json()) as { result: { content: { text: string }[] } };
+    return answer.result.content[0]!.text;
   }
 
   /** What claw does with an event, with less patience between tries. */

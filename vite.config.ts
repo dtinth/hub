@@ -13,6 +13,19 @@ const TEST_CODE = {
   group: ["**/dev/**", "**/test/**", "**/e2e/**"],
   message: "Shipped code must not depend on the stand-ins or the tests.",
 };
+const BOX_CODE = {
+  group: ["**/box/**"],
+  message: "The program for the boxes runs somewhere else. Put what both need in src/shared.",
+};
+const MOD_CODE = {
+  group: ["**/mod/**"],
+  message: "The mod runs inside Claude Code. Put what both need in src/shared.",
+};
+/** The mod is copied to a computer by itself, and runs where Node isn't. */
+const OUTSIDE_THE_MOD = {
+  regex: "^([^.]|\\.\\.)",
+  message: "Claude Code loads only the mod's own files. It has no Node and no packages.",
+};
 const NO_FETCH = {
   name: "fetch",
   message:
@@ -27,10 +40,24 @@ const NO_TIMERS = ["setTimeout", "setInterval", "requestAnimationFrame"].map((na
   message:
     "A timer in a component usually hides a missing state. Derive it, or write a hook in src/web/hooks.",
 }));
+const NO_MOD_GLOBALS = ["fetch", "setTimeout", "setInterval", "process", "console", "URL"].map(
+  (name) => ({
+    name,
+    message: "A mod doesn't have this. Use $.process, $.clock, $.http or $.ui.",
+  }),
+);
 const NO_REVEAL = {
   property: "reveal",
   message:
-    "Pass the Secret on instead. Only github.ts, session.ts, signature.ts and sockudo.ts may open one.",
+    "Pass the Secret on instead. Only claw.ts, github.ts, keys.ts, session.ts, signature.ts and sockudo.ts may open one.",
+};
+
+const PROGRAM = {
+  format: "esm" as const,
+  platform: "node" as const,
+  dts: false,
+  // One file with everything in it, so the image needs no node_modules.
+  deps: { alwaysBundle: [/.*/], onlyBundle: false as const },
 };
 
 export default defineConfig({
@@ -41,18 +68,15 @@ export default defineConfig({
     port: 20480,
     proxy: { "/api": "http://localhost:8787", "/auth": "http://localhost:8787" },
   },
-  pack: {
-    entry: ["src/server/main.ts"],
-    outDir: "dist/server",
-    format: "esm",
-    platform: "node",
-    sourcemap: true,
-    dts: false,
-    // One file with everything in it, so the image needs no node_modules.
-    deps: { alwaysBundle: [/.*/], onlyBundle: false },
-  },
+  pack: [
+    { ...PROGRAM, entry: ["src/server/main.ts"], outDir: "dist/server", sourcemap: true },
+    // The hub hands this one out, so it has to be a single file.
+    { ...PROGRAM, entry: { "hub-box": "src/box/main.ts" }, outDir: "dist/box" },
+  ],
   fmt: { printWidth: 100 },
   lint: {
+    // Claude Code's own test kit runs these. Its types aren't in this repository.
+    ignorePatterns: ["mod/tests/**"],
     options: { typeAware: true, typeCheck: true, denyWarnings: true },
     plugins: ["typescript", "unicorn", "oxc", "react", "import"],
     categories: { correctness: "error", suspicious: "error", perf: "error" },
@@ -77,7 +101,10 @@ export default defineConfig({
       {
         files: ["src/web/**"],
         rules: {
-          "no-restricted-imports": ["error", { patterns: [SERVER_CODE, TEST_CODE] }],
+          "no-restricted-imports": [
+            "error",
+            { patterns: [SERVER_CODE, BOX_CODE, MOD_CODE, TEST_CODE] },
+          ],
           "no-restricted-globals": ["error", NO_FETCH, ...NO_STORAGE],
         },
       },
@@ -110,16 +137,58 @@ export default defineConfig({
       { files: ["src/web/components/Markdown.tsx"], rules: { "react/no-danger": "off" } },
       {
         files: ["src/server/**"],
+        rules: {
+          "no-restricted-imports": [
+            "error",
+            { patterns: [PAGE_CODE, BOX_CODE, MOD_CODE, TEST_CODE] },
+          ],
+        },
+      },
+      {
+        files: ["src/box/**"],
+        rules: {
+          "no-restricted-imports": [
+            "error",
+            {
+              patterns: [PAGE_CODE, { ...SERVER_CODE, group: ["**/server/**"] }, TEST_CODE],
+              paths: [
+                {
+                  name: "node:child_process",
+                  message:
+                    "Only process.ts starts programs. It keeps every value away from a shell.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: ["src/box/process.ts"],
         rules: { "no-restricted-imports": ["error", { patterns: [PAGE_CODE, TEST_CODE] }] },
+      },
+      {
+        files: ["src/box/hub.ts"],
+        // It reads JSON that this project's own server wrote, with types from src/shared.
+        rules: { "typescript/no-unsafe-type-assertion": "off" },
+      },
+      {
+        files: ["mod/hooks/**"],
+        rules: {
+          "no-restricted-imports": ["error", { patterns: [OUTSIDE_THE_MOD] }],
+          "no-restricted-globals": ["error", ...NO_MOD_GLOBALS],
+        },
       },
       {
         files: ["src/shared/**"],
         rules: {
-          "no-restricted-imports": ["error", { patterns: [SERVER_CODE, PAGE_CODE, TEST_CODE] }],
+          "no-restricted-imports": [
+            "error",
+            { patterns: [SERVER_CODE, PAGE_CODE, BOX_CODE, MOD_CODE, TEST_CODE] },
+          ],
         },
       },
       {
-        files: ["src/server/{github,session,signature,sockudo}.ts", "test/**"],
+        files: ["src/server/{claw,github,keys,session,signature,sockudo}.ts", "test/**"],
         rules: { "no-restricted-properties": "off" },
       },
       {
@@ -138,9 +207,9 @@ export default defineConfig({
     include: ["test/**/*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",
-      include: ["src/server/**", "src/shared/**"],
+      include: ["src/server/**", "src/shared/**", "src/box/**", "mod/hooks/**"],
       // main.ts only starts things. The browser tests and the image job run it for real.
-      exclude: ["src/server/main.ts"],
+      exclude: ["src/server/main.ts", "src/box/main.ts"],
       reporter: ["text"],
       // Where it stands today. Raise these, never lower them.
       thresholds: { lines: 95, branches: 80 },

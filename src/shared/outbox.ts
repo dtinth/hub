@@ -6,7 +6,8 @@
  */
 export const OUTBOX_MOVES = {
   queued: ["sending"],
-  sending: ["sent", "unsure", "failed"],
+  /** Back to `queued` only when claw says that it posted nothing, because it wants a new pass. */
+  sending: ["sent", "unsure", "failed", "queued"],
   unsure: ["sent", "unsure", "queued"],
   failed: ["queued"],
   /** An event can match the wrong one of two messages with the same text. GitHub's answer corrects it. */

@@ -12,9 +12,8 @@ export type Db = DatabaseSync;
  * Each entry brings the file one version up, and `user_version` says how many have run. Add to the
  * end and never change an entry that has shipped.
  *
- * Still to come, each in an entry of its own: topics and rings (the doorbell), and paired sessions,
- * which stay paired for good, with the channels each may use. Agents will answer through the hub
- * then, and the outbox takes their messages already: `sender_kind` is `agent` and `sender` its name.
+ * Agents will answer through the hub too, and the outbox takes their messages already: `sender_kind`
+ * is `agent` and `sender` its name.
  */
 const MIGRATIONS = [
   `
@@ -84,6 +83,90 @@ const MIGRATIONS = [
     UNIQUE (channel_id, external_id)
   ) STRICT;
   CREATE INDEX outbox_channel ON outbox (channel_id, state);
+  `,
+  // The doorbell: agents by name, the session each is paired with, and the calls that wake them.
+  `
+  CREATE TABLE agents (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    place TEXT CHECK (place IN ('cloud', 'box')),
+    box TEXT,
+    session_id TEXT,
+    paired_at INTEGER,
+    read_at INTEGER,
+    created_at INTEGER NOT NULL,
+    CHECK ((place IS NULL) = (session_id IS NULL)),
+    CHECK ((place IS NULL) = (paired_at IS NULL)),
+    CHECK ((place IS 'box') = (box IS NOT NULL))
+  ) STRICT;
+  ALTER TABLE channels ADD COLUMN agent_id INTEGER REFERENCES agents (id) ON DELETE SET NULL;
+  CREATE INDEX channels_agent ON channels (agent_id);
+  -- Whether the channel's agent has been shown this. It is what tells an agent what is new.
+  ALTER TABLE messages ADD COLUMN agent_saw INTEGER NOT NULL DEFAULT 0;
+  -- 0 when a fetch found the text changed. Anyone with write access may have done that.
+  ALTER TABLE messages ADD COLUMN editor_known INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE outbox ADD COLUMN agent_saw INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE wakes (
+    id TEXT PRIMARY KEY,
+    agent_id INTEGER NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'ringing', 'rung', 'failed', 'read')),
+    created_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL,
+    not_before INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    problem TEXT
+  ) STRICT;
+  CREATE INDEX wakes_agent ON wakes (agent_id, created_at);
+  CREATE UNIQUE INDEX wakes_one_waiting ON wakes (agent_id) WHERE state = 'waiting';
+
+  CREATE TABLE keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('connector', 'box')),
+    name TEXT NOT NULL,
+    hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    UNIQUE (kind, name)
+  ) STRICT;
+  `,
+  // The boxes that wake sessions. A box is a key of its own, and what the program there last said.
+  `
+  ALTER TABLE keys ADD COLUMN host TEXT;
+  ALTER TABLE keys ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE keys ADD COLUMN signed_in INTEGER;
+  ALTER TABLE keys ADD COLUMN sign_in_ends_at INTEGER;
+  ALTER TABLE keys ADD COLUMN seen_at INTEGER;
+  ALTER TABLE wakes ADD COLUMN taken_by INTEGER REFERENCES keys (id) ON DELETE SET NULL;
+  -- The session that the box was sent to. The pairing may change while the call is on its way.
+  ALTER TABLE wakes ADD COLUMN session_id TEXT;
+  `,
+  // What lets claw post an agent's answers on this channel's issue, or why claw gave none. A pass
+  // is no use without EVENT_SECRET, so a copy of this file can't post.
+  `
+  ALTER TABLE channels ADD COLUMN pass TEXT;
+  ALTER TABLE channels ADD COLUMN pass_problem TEXT;
+  `,
+  // What a call brings to a session, to count as heard once the session has it.
+  `
+  ALTER TABLE wakes ADD COLUMN handed TEXT NOT NULL DEFAULT '{"messages":[],"outbox":[]}';
+  `,
+  // Pairing by code. The hash is that of the token, which opens nothing until the code is approved.
+  `
+  CREATE TABLE pairings (
+    code TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('session', 'box')),
+    hash TEXT NOT NULL UNIQUE,
+    box TEXT NOT NULL,
+    session_id TEXT,
+    folder TEXT,
+    created_at INTEGER NOT NULL,
+    CHECK ((kind = 'session') = (session_id IS NOT NULL))
+  ) STRICT;
+  -- A session with the mod has a token of its own, and says so again and again that it listens.
+  ALTER TABLE agents ADD COLUMN token_hash TEXT CHECK (token_hash IS NULL OR place = 'box');
+  ALTER TABLE agents ADD COLUMN heard_at INTEGER;
+  CREATE UNIQUE INDEX agents_token ON agents (token_hash) WHERE token_hash IS NOT NULL;
   `,
 ];
 

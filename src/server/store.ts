@@ -19,7 +19,14 @@ import type {
   ThreadView,
   Turn,
 } from "../shared/types.ts";
+import type { Place } from "../shared/agents.ts";
+import type { BoxReport } from "../shared/calls.ts";
+import type { SessionReport } from "../shared/sessions.ts";
+import { passForFile } from "./claw.ts";
 import { type Db, transaction } from "./db.ts";
+import { Pairings } from "./pairings.ts";
+import { Doorbell, type Handed, type Paired, type TakenCall } from "./doorbell.ts";
+import { Secret } from "./secret.ts";
 import { oneOf } from "./unknown.ts";
 
 export interface ThreadInfo {
@@ -81,6 +88,35 @@ export interface ChannelTarget {
   readUpTo: number;
 }
 
+/** One line of a conversation, as an agent gets to see it. */
+export interface AgentLine {
+  author: string;
+  fromMe: boolean;
+  body: string;
+  at: number;
+  /** From this person, and either never shown to the agent or not answered since. */
+  isNew: boolean;
+}
+
+/** A channel, as its agent gets to see it: this person's words and the agents', and nobody else's. */
+export interface AgentChannel {
+  id: string;
+  repo: string;
+  number: number;
+  url: string;
+  done: boolean;
+  lines: AgentLine[];
+  /** How many earlier lines were left out. */
+  earlier: number;
+  /** Whether the agent can answer through the hub. */
+  canAnswer: boolean;
+  /** How many comments were left out because others wrote them, or may have changed them. */
+  hidden: number;
+}
+
+/** A call with what it brings, which is never empty. */
+export type LoadedCall = TakenCall & { news: AgentChannel[] };
+
 /** Who writes a message through the hub. */
 export interface Sender {
   kind: "me" | "agent";
@@ -97,8 +133,14 @@ const mayBecome = (next: OutboxState) => `state IN ${inList(statesBefore(next))}
 const CLOCK_SLACK_MS = 2 * 60_000;
 const MESSAGES_SHOWN = 300;
 const OTHER_SHOWN = 50;
+const SAME_ANSWER_MS = 10 * 60_000;
+/** What an agent gets to see from before the news, to know what it is about. */
+const CONTEXT_LINES = 6;
 const OTHER_KEPT_MS = 30 * 24 * 60 * 60_000;
 const SENT_KEPT_MS = 30 * 24 * 60 * 60_000;
+
+const SELECT_TARGET = `SELECT c.id, c.thread_id, c.read_upto, t.repo, t.number, t.synced_at
+  FROM channels c JOIN threads t ON t.id = c.thread_id`;
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
 const time = (value: unknown) => (value === null || value === undefined ? null : Number(value));
@@ -106,14 +148,18 @@ const time = (value: unknown) => (value === null || value === undefined ? null :
 const wholeSecond = (ms: number) => Math.floor(ms / 1000) * 1000;
 
 export class Store {
+  readonly doorbell: Doorbell;
+  readonly pairings: Pairings;
   readonly #db: Db;
   readonly #me: string;
   readonly #now: () => number;
 
-  constructor(db: Db, options: { me: string; now?: () => number }) {
+  constructor(db: Db, options: { me: string; now?: () => number; onCall?: () => void }) {
     this.#db = db;
     this.#me = options.me;
     this.#now = options.now ?? Date.now;
+    this.pairings = new Pairings(db, this.#now);
+    this.doorbell = new Doorbell(db, { now: this.#now, onCall: options.onCall ?? (() => {}) });
   }
 
   // ── What arrives ────────────────────────────────────────────────────────────────────────────
@@ -129,18 +175,45 @@ export class Store {
       const known = this.#db
         .prepare("SELECT * FROM messages WHERE thread_id = ? AND external_id = ?")
         .get(threadId, message.externalId);
-      return known
+      const received = known
         ? this.#receiveKnown(channel, known, message, occasion)
-        : this.#receiveNew(channel, threadId, message);
+        : this.#receiveNew(channel, threadId, message, occasion);
+      if (received.callsAgent) this.doorbell.ring(String(channel["id"]));
+      return received;
     });
   }
 
-  #receiveNew(channel: Row, threadId: number, message: IncomingMessage): Received {
+  #receiveNew(
+    channel: Row,
+    threadId: number,
+    message: IncomingMessage,
+    occasion: Occasion,
+  ): Received {
     const waiting = this.#findUnconfirmed(channel, message);
     this.#insertMessage(threadId, message);
     this.#noteActivity(threadId, message);
+    // The first event to arrive can be somebody else's edit. Then the words are theirs.
+    const foreign = foreignEditor(message, occasion);
+    if (foreign !== null) {
+      this.#db
+        .prepare(
+          "UPDATE messages SET edited = 1, edited_by = ? WHERE thread_id = ? AND external_id = ?",
+        )
+        .run(foreign, threadId, message.externalId);
+      return { change: "new", callsAgent: false };
+    }
+    // GitHub's answer to a fetch doesn't say who edited a comment. An issue's own time changes with
+    // every comment, so for its text there is no telling.
+    if (
+      occasion.type === "fetched" &&
+      message.externalId !== "body" &&
+      message.updatedAt > message.createdAt
+    ) {
+      this.#db
+        .prepare("UPDATE messages SET editor_known = 0 WHERE thread_id = ? AND external_id = ?")
+        .run(threadId, message.externalId);
+    }
     if (waiting) {
-      // The turn moved when the message was saved, so this copy changes nothing.
       this.#markSent(waiting, message);
       return { change: "own", callsAgent: false };
     }
@@ -155,34 +228,42 @@ export class Store {
     if (Number(known["deleted"]) === 1) return nothing("stale");
     const knownAt = Number(known["updated_at"]);
     if (message.updatedAt < knownAt) return nothing("stale");
+    const foreign = foreignEditor(message, occasion);
     if (sameText(String(known["body"]), message.body)) {
+      // A fetch can find a change before the event that says who made it.
+      const settles = occasion.type === "edited" && Number(known["editor_known"]) === 0;
       this.#db
-        .prepare("UPDATE messages SET updated_at = ? WHERE id = ?")
-        .run(message.updatedAt, Number(known["id"]));
-      return nothing("duplicate");
+        .prepare(
+          `UPDATE messages SET updated_at = ?1, editor_known = MAX(editor_known, ?2),
+             edited_by = CASE ?2 WHEN 1 THEN ?3 ELSE edited_by END WHERE id = ?4`,
+        )
+        .run(message.updatedAt, settles ? 1 : 0, foreign, Number(known["id"]));
+      if (!settles) return nothing("duplicate");
+      const calls = message.authorKind === "me" && foreign === null;
+      return {
+        change: "updated",
+        callsAgent:
+          calls && this.#moveTurn(String(channel["id"]), message, message.updatedAt, false),
+      };
     }
     // An edit within the second of the comment itself carries the same time as the first version.
     if (occasion.type === "created") return nothing("stale");
 
-    const editor = occasion.type === "edited" ? occasion.editor : null;
-    const byAuthor =
-      editor !== null && editor.login.toLowerCase() === message.author.toLowerCase()
-        ? editor.kind === message.authorKind
-        : false;
     this.#db
       .prepare(
-        "UPDATE messages SET body = ?, updated_at = ?, edited = 1, edited_by = ? WHERE id = ?",
+        "UPDATE messages SET body = ?, updated_at = ?, edited = 1, edited_by = ?, agent_saw = 0, editor_known = ? WHERE id = ?",
       )
       .run(
         message.body,
         message.updatedAt,
-        editor !== null && !byAuthor ? editor.login : null,
+        foreign,
+        occasion.type === "edited" ? 1 : 0,
         Number(known["id"]),
       );
     // Anyone with write access can change this person's comment, so only their own edit counts.
     const counts =
       message.authorKind === "me"
-        ? byAuthor
+        ? occasion.type === "edited" && foreign === null
         : message.authorKind === "agent" &&
           mentions(message.body, this.#me) &&
           !mentions(String(known["body"]), this.#me);
@@ -335,8 +416,11 @@ export class Store {
   // ── What this person sends ──────────────────────────────────────────────────────────────────
 
   /**
-   * Saves a message before anyone tries to post it, and moves the turn right away. `id` comes from
-   * the sender, so sending the same one again after a lost answer saves nothing twice.
+   * Saves a message before anyone tries to post it. `id` comes from the sender, so sending the same
+   * one again after a lost answer saves nothing twice.
+   *
+   * This person's message moves the turn right away. An agent's moves it once it is on GitHub, so
+   * that nobody is told of an answer that GitHub then refuses.
    */
   enqueue(
     channelId: string,
@@ -356,7 +440,9 @@ export class Store {
            VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
         )
         .run(id, channelId, sender.kind, sender.name, body, now);
-      this.#moveTurn(channelId, { authorKind: sender.kind, body }, wholeSecond(now), true);
+      if (sender.kind === "agent") return "saved";
+      const message = { authorKind: sender.kind, body };
+      if (this.#moveTurn(channelId, message, wholeSecond(now), true)) this.doorbell.ring(channelId);
       return "saved";
     });
   }
@@ -377,7 +463,7 @@ export class Store {
     transaction(this.#db, () => {
       const row = this.#db
         .prepare(
-          `SELECT o.id, o.state, o.created_at, c.id AS channel_id, c.thread_id
+          `SELECT o.id, o.state, o.sender_kind, o.body, o.created_at, c.id AS channel_id, c.thread_id
            FROM outbox o JOIN channels c ON c.id = o.channel_id WHERE o.id = ?`,
         )
         .get(id);
@@ -410,13 +496,13 @@ export class Store {
       .run(state, error, id);
   }
 
-  /** Puts a message back in line after this person asked to send it again. */
-  requeue(id: string): boolean {
+  /** Puts a message back in line, with the reason if it has to wait there. */
+  requeue(id: string, error: string | null = null): boolean {
     const result = this.#db
       .prepare(
-        `UPDATE outbox SET state = 'queued', error = NULL WHERE id = ? AND ${mayBecome("queued")}`,
+        `UPDATE outbox SET state = 'queued', error = ? WHERE id = ? AND ${mayBecome("queued")}`,
       )
-      .run(id);
+      .run(error, id);
     return Number(result.changes) === 1;
   }
 
@@ -430,6 +516,7 @@ export class Store {
 
   /** After a restart, nobody is waiting for GitHub's answer any more. */
   recoverAfterRestart(): void {
+    this.doorbell.tidy();
     this.#db
       .prepare("UPDATE outbox SET state = 'unsure', error = ? WHERE state = 'sending'")
       .run("The hub restarted before GitHub answered.");
@@ -457,6 +544,28 @@ export class Store {
       )
       .all(sender)
       .map(toOutboxRow);
+  }
+
+  /** What agents wrote that may not be on GitHub yet, oldest first. */
+  answersOnTheWay(): OutboxRow[] {
+    return this.#db
+      .prepare(
+        `SELECT * FROM outbox WHERE state IN ('queued', 'unsure') AND sender_kind = 'agent'
+         ORDER BY created_at, rowid`,
+      )
+      .all()
+      .map(toOutboxRow);
+  }
+
+  /** The same words from the same agent a moment ago, which a session sends when it lost the answer. */
+  sameAnswer(channelId: string, name: string, body: string): OutboxRow | null {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM outbox WHERE channel_id = ? AND sender_kind = 'agent' AND sender = ?
+           AND state <> 'failed' AND created_at > ? ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all(channelId, name, this.#now() - SAME_ANSWER_MS);
+    return rows.map(toOutboxRow).find((row) => sameText(row.body, body)) ?? null;
   }
 
   /** Whether another message already stands for this comment. */
@@ -492,6 +601,20 @@ export class Store {
     this.#db
       .prepare("UPDATE outbox SET state = 'sent', error = NULL, external_id = ? WHERE id = ?")
       .run(message.externalId, String(row["id"]));
+    // An agent that read it while it was on its way has seen it.
+    this.#db
+      .prepare(
+        `UPDATE messages SET agent_saw = 1 WHERE external_id = ?
+           AND thread_id = (SELECT thread_id FROM channels WHERE id = ?)
+           AND (SELECT agent_saw FROM outbox WHERE id = ?) = 1`,
+      )
+      .run(message.externalId, String(row["channel_id"]), String(row["id"]));
+    if (row["sender_kind"] === "agent") {
+      if (row["state"] === "sent") return;
+      const answer = { authorKind: "agent", body: String(row["body"]) } as const;
+      this.#moveTurn(String(row["channel_id"]), answer, message.createdAt, true);
+      return;
+    }
     // The turn was stamped with the hub's clock. GitHub's is the one that the next event uses.
     this.#db
       .prepare("UPDATE channels SET turn_at = ? WHERE id = ? AND turn_at = ?")
@@ -540,6 +663,281 @@ export class Store {
     }
   }
 
+  /**
+   * Says which agent a channel wakes, by name, or that it wakes none. An agent that comes to a
+   * channel where this person had the last word is called for what is waiting there.
+   */
+  setAgent(id: string, name: string | null): void {
+    transaction(this.#db, () => this.#setAgent(id, name));
+  }
+
+  #setAgent(id: string, name: string | null): void {
+    const agentId = name === null ? null : this.doorbell.ensure(name);
+    const before = this.#db
+      .prepare("SELECT agent_id, status, thread_id FROM channels WHERE id = ?")
+      .get(id);
+    if (!before || before["agent_id"] === agentId) return;
+    this.#db.prepare("UPDATE channels SET agent_id = ? WHERE id = ?").run(agentId, id);
+    // For a new agent, only what no agent has answered yet is news.
+    this.#markSeen(id);
+    if (agentId === null || before["status"] === "done") return;
+    const last = this.#db
+      .prepare(
+        `SELECT kind FROM (
+             SELECT author_kind AS kind, created_at FROM messages
+               WHERE thread_id = ? AND deleted = 0 AND body <> '' AND author_kind <> 'other'
+             UNION ALL
+             SELECT sender_kind, created_at FROM outbox WHERE channel_id = ? AND state <> 'sent'
+           ) ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(Number(before["thread_id"]), id);
+    if (last?.["kind"] === "me") this.doorbell.ringAgent(agentId);
+  }
+
+  // ── Passes from claw ────────────────────────────────────────────────────────────────────────
+
+  pass(channelId: string): Secret | null {
+    const row = this.#db.prepare("SELECT pass FROM channels WHERE id = ?").get(channelId);
+    const pass = text(row?.["pass"]);
+    return pass === null ? null : new Secret(pass);
+  }
+
+  /** Channels whose agent can't answer through the hub yet. */
+  withoutPass(): ChannelTarget[] {
+    return this.#db
+      .prepare(`${SELECT_TARGET} WHERE c.agent_id IS NOT NULL AND c.pass IS NULL`)
+      .all()
+      .map(toTarget);
+  }
+
+  savePass(channelId: string, pass: Secret): void {
+    this.#db
+      .prepare("UPDATE channels SET pass = ?, pass_problem = NULL WHERE id = ?")
+      .run(passForFile(pass), channelId);
+  }
+
+  /** claw gave no pass, or no longer takes this one. True if that is news. */
+  dropPass(channelId: string, problem: string): boolean {
+    const result = this.#db
+      .prepare(
+        `UPDATE channels SET pass = NULL, pass_problem = ?1
+         WHERE id = ?2 AND (pass IS NOT NULL OR pass_problem IS NOT ?1)`,
+      )
+      .run(problem, channelId);
+    return Number(result.changes) === 1;
+  }
+
+  pairAgent(name: string, place: Place, sessionId: string): Paired {
+    return transaction(this.#db, () => this.doorbell.pair(name, place, sessionId));
+  }
+
+  /** Lets the session behind a code in, as the agent of one channel. False if the code has ended. */
+  approveSession(code: string, channelId: string, name: string): boolean {
+    return transaction(this.#db, () => {
+      const pairing = this.pairings.find(code);
+      if (!pairing || pairing.session === null) return false;
+      this.pairings.close(code);
+      this.doorbell.pairWithToken(name, pairing.box, pairing.session, pairing.hash);
+      this.#setAgent(channelId, name);
+      return true;
+    });
+  }
+
+  /** Lets the program on a box in. */
+  approveBox(code: string, name: string): "approved" | "gone" | "name taken" {
+    return transaction(this.#db, () => {
+      const pairing = this.pairings.find(code);
+      if (!pairing || pairing.kind !== "box") return "gone";
+      if (this.doorbell.addKey("box", name, pairing.hash) === null) return "name taken";
+      this.pairings.close(code);
+      return "approved";
+    });
+  }
+
+  /** Takes what a session says, and hands it the call that waits for it. Null for a wrong token. */
+  answerSession(
+    hash: string,
+    report: SessionReport,
+  ): { agent: string | null; call: LoadedCall | null; changed: boolean } | null {
+    return transaction(this.#db, () => {
+      const agent = this.doorbell.agentWithToken(hash);
+      if (!agent) {
+        return this.pairings.isOpen(hash) ? { agent: null, call: null, changed: false } : null;
+      }
+      let changed = this.doorbell.noteListening(agent.id, report.session);
+      if (report.done && this.doorbell.noteOwnOutcome(agent.id, report.done)) changed = true;
+      const taken = this.doorbell.takeOwnCall(agent.id, report.holding, report.ready);
+      const call = taken && this.#load(taken);
+      return { agent: agent.name, call, changed: changed || taken !== null };
+    });
+  }
+
+  /** Takes a box's report, and hands it the calls that wait for it. */
+  answerBox(boxId: number, report: BoxReport): { calls: LoadedCall[]; changed: boolean } {
+    return transaction(this.#db, () => {
+      let changed = this.doorbell.noteBox(boxId, report);
+      for (const done of report.done) {
+        if (this.doorbell.noteOutcome(boxId, done)) changed = true;
+      }
+      // Without a sign-in, every call would fail. It is better off waiting.
+      const takes = report.wantsCalls && report.signedIn !== false;
+      const taken = takes ? this.doorbell.takeCalls(boxId, report) : [];
+      const calls = taken.flatMap((call) => this.#load(call) ?? []);
+      return { calls, changed: changed || taken.length > 0 };
+    });
+  }
+
+  /** Puts together what a call brings: every word of this person that the agent hasn't heard yet. */
+  #load(call: TakenCall): LoadedCall | null {
+    const channels = this.#channelsOf(call.agentId);
+    const unheard = channels.map((row) => this.#asAgentSees(row, "unheard"));
+    // Called again after a call that led nowhere. Then what it hasn't answered goes in once more.
+    const views = unheard.some(({ hasNews }) => hasNews)
+      ? unheard
+      : channels.map((row) => this.#asAgentSees(row, "unanswered"));
+    const news = views.filter(({ hasNews }) => hasNews);
+    if (news.length === 0) {
+      this.doorbell.drop(call.id);
+      return null;
+    }
+    this.doorbell.noteHanded(call.id, {
+      messages: news.flatMap(({ handed }) => handed.messages),
+      outbox: news.flatMap(({ handed }) => handed.outbox),
+    });
+    return { ...call, news: news.map(({ channel }) => channel) };
+  }
+
+  #channelsOf(agentId: number, channelId?: string): Row[] {
+    return this.#db
+      .prepare(
+        `SELECT c.id, c.status, c.pass, t.id AS thread_id, t.repo, t.number, t.url
+         FROM channels c JOIN threads t ON t.id = c.thread_id
+         WHERE c.agent_id = ? AND (? IS NULL OR c.id = ?) ORDER BY c.turn_at DESC, c.id`,
+      )
+      .all(agentId, channelId ?? null, channelId ?? null);
+  }
+
+  /**
+   * What an agent finds when it reads its channels, or one of them. Reading answers the call that
+   * brought it here. Null when no session has paired under this name.
+   */
+  readAsAgent(name: string, channelId?: string): AgentChannel[] | null {
+    return transaction(this.#db, () => {
+      const agent = this.#db
+        .prepare("SELECT id FROM agents WHERE name = ? AND place IS NOT NULL")
+        .get(name);
+      if (!agent) return null;
+      const agentId = Number(agent["id"]);
+      const channels = this.#channelsOf(agentId, channelId).map((row) => {
+        const { channel } = this.#asAgentSees(row, "unanswered");
+        this.#markSeen(channel.id);
+        return channel;
+      });
+      // A look at one channel leaves the call standing if another one has news too.
+      if (channelId === undefined) this.doorbell.noteRead(agentId);
+      return channels;
+    });
+  }
+
+  /** One of the channels that this person gave to a paired agent, or null. */
+  channelOfAgent(name: string, channelId: string): { url: string; canAnswer: boolean } | null {
+    const row = this.#db
+      .prepare(
+        `SELECT t.url, c.pass FROM channels c JOIN threads t ON t.id = c.thread_id
+         JOIN agents a ON a.id = c.agent_id
+         WHERE c.id = ? AND a.name = ? AND a.place IS NOT NULL`,
+      )
+      .get(channelId, name);
+    return row ? { url: String(row["url"]), canAnswer: row["pass"] !== null } : null;
+  }
+
+  #markSeen(channelId: string): void {
+    this.#db
+      .prepare(
+        "UPDATE messages SET agent_saw = 1 WHERE agent_saw = 0 AND thread_id = (SELECT thread_id FROM channels WHERE id = ?)",
+      )
+      .run(channelId);
+    this.#db
+      .prepare("UPDATE outbox SET agent_saw = 1 WHERE agent_saw = 0 AND channel_id = ?")
+      .run(channelId);
+  }
+
+  /**
+   * `unanswered` marks what the agent hasn't heard or hasn't answered, for an agent that looks by
+   * itself. `unheard` marks and shows only what it hasn't heard, for a message to a session that
+   * remembers the rest.
+   */
+  #asAgentSees(
+    channel: Row,
+    news: "unheard" | "unanswered",
+  ): { channel: AgentChannel; hasNews: boolean; handed: Handed } {
+    const id = String(channel["id"]);
+    const rows = this.#db
+      .prepare(
+        `SELECT id, author, author_kind AS kind, body, created_at, edited_by, editor_known, agent_saw,
+           updated_at,
+           CASE edited WHEN 1 THEN updated_at ELSE created_at END AS changed_at
+         FROM messages WHERE thread_id = ? AND deleted = 0 AND body <> '' ORDER BY created_at, id`,
+      )
+      .all(Number(channel["thread_id"]));
+    // The agent is called before GitHub has the comment, so what is still on its way counts too.
+    const onTheWay = this.#db
+      .prepare(
+        `SELECT id, sender AS author, sender_kind AS kind, body, created_at, created_at AS changed_at,
+           agent_saw
+         FROM outbox WHERE channel_id = ? AND state <> 'sent' ORDER BY created_at, rowid`,
+      )
+      .all(id);
+    // Words that somebody else put into this person's mouth would read as theirs.
+    const trusted = rows.filter(
+      (row) =>
+        row["kind"] === "agent" ||
+        (row["kind"] === "me" && row["edited_by"] === null && Number(row["editor_known"]) === 1),
+    );
+    const shown = [...trusted, ...onTheWay];
+    const lastWord = shown
+      .filter((row) => row["kind"] === "agent")
+      .reduce((latest, row) => Math.max(latest, Number(row["created_at"])), 0);
+    const isUnheard = (row: Row) => Number(row["agent_saw"]) === 0;
+    const lines = shown.map((row): AgentLine => {
+      const fromMe = row["kind"] === "me";
+      const unanswered = news === "unanswered" && Number(row["changed_at"]) > lastWord;
+      return {
+        author: String(row["author"]),
+        fromMe,
+        body: String(row["body"]),
+        at: Number(row["created_at"]),
+        isNew: fromMe && (isUnheard(row) || unanswered),
+      };
+    });
+    const firstNew = lines.findIndex((line) => line.isNew);
+    const end = firstNew === -1 ? lines.length : firstNew;
+    let start = Math.max(0, end - CONTEXT_LINES);
+    if (news === "unheard") {
+      while (start < end && !shown.slice(start, end).every(isUnheard)) start += 1;
+    }
+    return {
+      channel: {
+        id,
+        repo: String(channel["repo"]),
+        number: Number(channel["number"]),
+        url: String(channel["url"]),
+        done: channel["status"] === "done",
+        canAnswer: channel["pass"] !== null,
+        lines: lines.slice(start),
+        earlier: start,
+        hidden: rows.length - trusted.length,
+      },
+      hasNews: firstNew !== -1,
+      handed: {
+        messages: trusted
+          .filter(isUnheard)
+          .map((row) => ({ id: Number(row["id"]), updatedAt: Number(row["updated_at"]) })),
+        outbox: onTheWay.filter(isUnheard).map((row) => String(row["id"])),
+      },
+    };
+  }
+
   /** Removes the channel and the hub's copy of its messages. GitHub keeps the conversation. */
   removeChannel(id: string): void {
     transaction(this.#db, () => {
@@ -577,22 +975,13 @@ export class Store {
   }
 
   target(id: string): ChannelTarget | null {
-    const row = this.#db
-      .prepare(
-        `SELECT c.id, c.thread_id, c.read_upto, t.repo, t.number, t.synced_at
-         FROM channels c JOIN threads t ON t.id = c.thread_id WHERE c.id = ?`,
-      )
-      .get(id);
+    const row = this.#db.prepare(`${SELECT_TARGET} WHERE c.id = ?`).get(id);
     return row ? toTarget(row) : null;
   }
 
   openTargets(): ChannelTarget[] {
     return this.#db
-      .prepare(
-        `SELECT c.id, c.thread_id, c.read_upto, t.repo, t.number, t.synced_at
-         FROM channels c JOIN threads t ON t.id = c.thread_id WHERE c.status = 'open'
-         ORDER BY t.synced_at`,
-      )
+      .prepare(`${SELECT_TARGET} WHERE c.status = 'open' ORDER BY t.synced_at`)
       .all()
       .map(toTarget);
   }
@@ -613,6 +1002,8 @@ export class Store {
       .all(OTHER_SHOWN);
     return {
       channels: this.#summaries(),
+      agents: this.doorbell.agents(),
+      boxes: this.doorbell.boxes(),
       other: other.map((row): OtherThread => ({
         ...toThreadView(row),
         lastActivityAt: Number(row["last_activity_at"]),
@@ -649,10 +1040,12 @@ export class Store {
   #summaries(id?: string): ChannelSummary[] {
     return this.#db
       .prepare(
-        `SELECT t.*, c.id AS channel_id, c.name, c.status, c.turn, c.turn_at,
+        `SELECT t.*, c.id AS channel_id, c.name, c.status, c.turn, c.turn_at, c.pass_problem,
+           (SELECT a.name FROM agents a WHERE a.id = c.agent_id) AS agent,
            (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id AND m.id > c.read_upto
               AND m.deleted = 0 AND m.author_kind <> 'me') AS unread,
-           (SELECT COUNT(*) FROM outbox o WHERE o.channel_id = c.id AND o.state <> 'sent') AS unsent
+           (SELECT COUNT(*) FROM outbox o WHERE o.channel_id = c.id AND o.state <> 'sent'
+              AND (o.sender_kind = 'me' OR o.state = 'failed')) AS unsent
          FROM channels c JOIN threads t ON t.id = c.thread_id
          WHERE ? IS NULL OR c.id = ?
          ORDER BY MAX(COALESCE(t.last_activity_at, 0), COALESCE(c.turn_at, 0)) DESC, c.id`,
@@ -665,6 +1058,8 @@ export class Store {
         turn: row["turn"] === null ? null : oneOf(row["turn"], ["agent", "me"]),
         unread: Number(row["unread"]),
         unsent: Number(row["unsent"]),
+        agent: text(row["agent"]),
+        answerProblem: row["agent"] === null ? null : text(row["pass_problem"]),
         lastActivityAt:
           Math.max(time(row["last_activity_at"]) ?? 0, time(row["turn_at"]) ?? 0) || null,
         lastAuthor: text(row["last_author"]),
@@ -672,6 +1067,14 @@ export class Store {
         thread: toThreadView(row),
       }));
   }
+}
+
+/** Who changed a message, if that wasn't its own author. */
+function foreignEditor(message: IncomingMessage, occasion: Occasion): string | null {
+  if (occasion.type !== "edited") return null;
+  const { login, kind } = occasion.editor;
+  const own = login.toLowerCase() === message.author.toLowerCase() && kind === message.authorKind;
+  return own ? null : login;
 }
 
 function toTarget(row: Row): ChannelTarget {

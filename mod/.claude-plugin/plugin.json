@@ -1,0 +1,14 @@
+{
+  "name": "hub-channel",
+  "version": "0.2.0",
+  "description": "Ties a session on your own computer to the hub: what you write in its channel starts a turn here, and Claude answers there",
+  "author": { "name": "dtinth" },
+  "userConfig": {
+    "hub": {
+      "type": "string",
+      "title": "The hub's address",
+      "description": "Where your hub is, such as https://hub.example.com",
+      "default": "https://hub.dt.in.th"
+    }
+  }
+}
